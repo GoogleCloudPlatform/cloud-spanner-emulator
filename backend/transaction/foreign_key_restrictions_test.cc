@@ -27,6 +27,7 @@
 #include "googlesql/base/testing/status_matchers.h"
 #include "tests/common/proto_matchers.h"
 #include "absl/status/status.h"
+#include "absl/strings/substitute.h"
 #include "backend/actions/ops.h"
 #include "backend/datamodel/key.h"
 #include "backend/datamodel/key_range.h"
@@ -44,11 +45,14 @@ namespace {
 
 using ::googlesql_base::testing::StatusIs;
 
-class ForeignKeyRestrictionsTest : public testing::Test {
+class ForeignKeyRestrictionsTest : public testing::TestWithParam<std::string> {
  public:
   ForeignKeyRestrictionsTest()
       : type_factory_(std::make_unique<googlesql::TypeFactory>()),
-        feature_flags_({.enable_fk_delete_cascade_action = true}) {
+        feature_flags_({
+            .enable_fk_delete_cascade_action = true,
+            .enable_fk_delete_set_null_action = true,
+        }) {
     schema_ = test::CreateSchemaFromDDL(
                   {
                       R"(
@@ -57,14 +61,16 @@ class ForeignKeyRestrictionsTest : public testing::Test {
                             B INT64,
                             C INT64,
                           ) PRIMARY KEY(A))",
-                      R"(
+                      absl::Substitute(
+                          R"(
                           CREATE TABLE Referencing (
                             X INT64,
                             Y INT64,
                             Z INT64,
                             CONSTRAINT C FOREIGN KEY(Y, Z)
-                              REFERENCES Referenced(A, B) ON DELETE CASCADE,
-                          ) PRIMARY KEY(X))"},
+                              REFERENCES Referenced(A, B) ON DELETE $0,
+                          ) PRIMARY KEY(X))",
+                          GetParam())},
                   type_factory_.get())
                   .value();
     referenced_table_ = schema_->FindTable("Referenced");
@@ -80,7 +86,7 @@ class ForeignKeyRestrictionsTest : public testing::Test {
   test::ScopedEmulatorFeatureFlagsSetter feature_flags_;
 };
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateDeleteConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateDeleteConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<WriteOp> write_ops = {
@@ -95,7 +101,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateDeleteConflict) {
               StatusIs(absl::StatusCode::kFailedPrecondition));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateDeleteNoConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateDeleteNoConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<googlesql::Value> v3 = {googlesql::Value::Int64(3)};
@@ -110,7 +116,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateDeleteNoConflict) {
                                                     schema_.get()));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateDeleteTwiceNoConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateDeleteTwiceNoConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<googlesql::Value> v3 = {googlesql::Value::Int64(3)};
@@ -126,7 +132,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateDeleteTwiceNoConflict) {
                                                     schema_.get()));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateInsertConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateInsertConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<WriteOp> write_ops = {
@@ -143,7 +149,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateInsertConflict) {
               StatusIs(absl::StatusCode::kFailedPrecondition));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateInsertNoConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateInsertNoConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<googlesql::Value> v3 = {googlesql::Value::Int64(3)};
@@ -160,7 +166,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateInsertNoConflict) {
                                                     schema_.get()));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateWhenReferencedColumnNotInserted) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateWhenReferencedColumnNotInserted) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<googlesql::Value> v3 = {googlesql::Value::Int64(3)};
@@ -175,7 +181,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateWhenReferencedColumnNotInserted) {
                                                     schema_.get()));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateInsertTwiceNoConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateInsertTwiceNoConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<googlesql::Value> v3 = {googlesql::Value::Int64(3)};
@@ -195,7 +201,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateInsertTwiceNoConflict) {
                                                     schema_.get()));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateUpdateConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateUpdateConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<WriteOp> write_ops = {
@@ -212,7 +218,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateUpdateConflict) {
               StatusIs(absl::StatusCode::kFailedPrecondition));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateUpdateNoConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateUpdateNoConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<googlesql::Value> v3 = {googlesql::Value::Int64(3)};
@@ -229,7 +235,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateUpdateNoConflict) {
                                                     schema_.get()));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateWhenReferencedColumnNotUpdated) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateWhenReferencedColumnNotUpdated) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<googlesql::Value> v3 = {googlesql::Value::Int64(3)};
@@ -244,7 +250,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateWhenReferencedColumnNotUpdated) {
                                                     schema_.get()));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateInsertUpdateNoConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateInsertUpdateNoConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<googlesql::Value> v3 = {googlesql::Value::Int64(3)};
@@ -264,7 +270,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateInsertUpdateNoConflict) {
                                                     schema_.get()));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateRangeDeleteConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateRangeDeleteConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<WriteOp> write_ops = {InsertOp{.table = referenced_table_,
@@ -283,7 +289,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateRangeDeleteConflict) {
       StatusIs(absl::StatusCode::kFailedPrecondition));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateRangeDeleteNoConflict) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateRangeDeleteNoConflict) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   std::vector<googlesql::Value> v3 = {googlesql::Value::Int64(3)};
@@ -302,7 +308,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateRangeDeleteNoConflict) {
       fk_restrictions_.ValidateReferencedDeleteMods(table_name, delete_ranges));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateInsertConflictWithRangeDelete) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateInsertConflictWithRangeDelete) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   const std::string table_name = referenced_table_->Name();
@@ -323,7 +329,7 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateInsertConflictWithRangeDelete) {
               StatusIs(absl::StatusCode::kFailedPrecondition));
 }
 
-TEST_F(ForeignKeyRestrictionsTest, ValidateUpdateConflictWithRangeDelete) {
+TEST_P(ForeignKeyRestrictionsTest, ValidateUpdateConflictWithRangeDelete) {
   std::vector<googlesql::Value> v1 = {googlesql::Value::Int64(1)};
   std::vector<googlesql::Value> v2 = {googlesql::Value::Int64(2)};
   const std::string table_name = referenced_table_->Name();
@@ -343,6 +349,10 @@ TEST_F(ForeignKeyRestrictionsTest, ValidateUpdateConflictWithRangeDelete) {
                                                       schema_.get()),
               StatusIs(absl::StatusCode::kFailedPrecondition));
 }
+
+INSTANTIATE_TEST_SUITE_P(ForeignKeyRestrictionsTests,
+                         ForeignKeyRestrictionsTest,
+                         testing::Values("CASCADE", "SET NULL"));
 
 }  // namespace
 }  // namespace backend

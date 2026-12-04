@@ -99,6 +99,10 @@ constexpr char kInstanceResourceType[] =
 constexpr char kInstancePartitionResourceType[] =
     "type.googleapis.com/google.spanner.admin.instance.v1.InstancePartition";
 
+// Isolation levels.
+constexpr char kIsolationLevelRepeatableRead[] = "repeatable read";
+constexpr char kIsolationLevelSerializable[] = "serializable";
+
 // The default timezone used by the query engine.
 constexpr char kDefaultTimeZone[] = "America/Los_Angeles";
 
@@ -187,4 +191,8 @@ constexpr char kQueuePgRenewLeaseOldLeaseToken[] = "spanner_old_lease_token";
 constexpr char kQueueRenewLeaseNewLeaseToken[] = "SpannerNewLeaseToken";
 constexpr char kQueuePgRenewLeaseNewLeaseToken[] = "spanner_new_lease_token";
 constexpr char kPerPlacementTvfPlacementNamePrefix[] = "PLACEMENT_";
+
+// Queue option names.
+constexpr char kQueueDisableSendOption[] = "disable_send";
+constexpr char kQueueDisableDeliveryOption[] = "disable_delivery";
 #endif  // THIRD_PARTY_CLOUD_SPANNER_EMULATOR_COMMON_CONSTANTS_H_

@@ -150,6 +150,17 @@ cc_test(
 )
 
 cc_library(
+    name = "fake_bounded_memory_reservation_manager",
+    testonly = True,
+    hdrs = [
+        "fake_bounded_memory_reservation_manager.h",
+    ],
+    deps = [
+        "//third_party/spanner_pg/interface:memory_reservation_manager",
+    ],
+)
+
+cc_library(
     name = "stub_memory_reservation_manager",
     hdrs = [
         "stub_memory_reservation_manager.h",
@@ -207,6 +218,7 @@ cc_test(
     tags = ["spanner.spangres"],
     deps = [
         ":error_shim",
+        ":fake_bounded_memory_reservation_manager",
         ":memory_context_manager",
         ":memory_reservation_holder",
         ":stub_memory_reservation_manager",

@@ -65,6 +65,9 @@ TEST(Errors, MapPGErrorCodeToCanonicalCode) {
             absl::StatusCode::kOutOfRange);
   EXPECT_EQ(CanonicalCode(ERRCODE_PROGRAM_LIMIT_EXCEEDED),
             absl::StatusCode::kOutOfRange);
+  EXPECT_EQ(
+      CanonicalCode(ERRCODE_QUERY_CANCELED),  // NOLINT(misc-include-cleaner)
+      absl::StatusCode::kCancelled);
   EXPECT_EQ(CanonicalCode(0), absl::StatusCode::kUnknown);
 }
 

@@ -181,6 +181,17 @@ absl::StatusOr<Query*> CheckedPgParseAnalyzeVarparams(
                             num_params, query_env);
 }
 
+absl::StatusOr<Query*> CheckedPgParseAnalyzeFunctionBody(
+    RawStmt* raw_stmt, const char* sql, Oid** param_types, int* num_params,
+    QueryEnvironment* query_env) {
+  // Set the stack base here so PostgreSQL stack depth is being checked properly
+  // to avoid overflow.
+  GOOGLESQL_RET_CHECK(ErrorCheckedPgCall(set_stack_base).ok());
+
+  return ErrorCheckedPgCall(parse_analyze_function_body, raw_stmt, sql,
+                            param_types, num_params, query_env);
+}
+
 // Add in a forward declaration of stringToNode because we don't want to
 // add a dependency on all of postgres' headers if we can avoid it.
 extern "C" {

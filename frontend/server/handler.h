@@ -41,11 +41,13 @@ class ServerStream {
   explicit ServerStream(grpc::ServerWriterInterface<T>* writer)
       : writer_(writer) {}
 
-  void Send(const T& msg) {
+  // Sends `msg` on the underlying stream; returns false if the write failed
+  // (for example, when the client stream is closed or cancelled).
+  bool Send(const T& msg) {
     if (config::should_log_requests()) {
       ABSL_LOG(INFO) << "Sending streaming response:\n" << msg.DebugString();
     }
-    writer_->Write(msg);
+    return writer_->Write(msg);
   }
 
  private:

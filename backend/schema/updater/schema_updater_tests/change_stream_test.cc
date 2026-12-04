@@ -28,6 +28,9 @@
 #include "absl/status/status.h"
 #include "absl/time/clock.h"
 #include "backend/schema/catalog/column.h"
+#include "backend/schema/catalog/table.h"
+#include "backend/schema/ddl/operations.pb.h"
+#include "backend/schema/printer/print_ddl.h"
 #include "backend/schema/updater/schema_updater_tests/base.h"
 #include "common/errors.h"
 #include "common/feature_flags.h"
@@ -41,6 +44,7 @@ namespace test {
 namespace {
 
 using database_api::DatabaseDialect::POSTGRESQL;
+using testing::ElementsAre;
 using testing::HasSubstr;
 using googlesql_base::testing::IsOk;
 TEST_P(SchemaUpdaterTest, CreateChangeStreamBasic) {
@@ -82,7 +86,8 @@ TEST_P(SchemaUpdaterTest, CreateChangeStreamBasic) {
     EXPECT_EQ(t->tvf_name(), "READ_C");
   }
   ASSERT_TRUE((t->creation_time() < absl::Now()));
-  EXPECT_EQ(t->parsed_retention_period(), 60 * 60 * 24);
+  EXPECT_EQ(t->parsed_retention_period(),
+            kChangeStreamRetentionPeriodDefaultSeconds);
 
   const Table* change_stream_data_table =
       change_stream->change_stream_data_table();
@@ -133,10 +138,7 @@ TEST_P(SchemaUpdaterTest, CanDropExplicitlyTrackedTablesAfterDropChangeStream) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto updated_schema, UpdateSchema(schema.get(), {
                                                                            R"(
       DROP CHANGE STREAM C)"}));
-  EXPECT_EQ(updated_schema->FindTable("Users")
-                ->change_streams_explicitly_tracking_table()
-                .size(),
-            0);
+  EXPECT_EQ(updated_schema->FindTable("Users")->change_streams().size(), 0);
   EXPECT_THAT(UpdateSchema(updated_schema.get(),
                            {
                                R"(
@@ -160,10 +162,7 @@ TEST_P(SchemaUpdaterTest,
                                                                            R"(
       ALTER CHANGE STREAM C SET FOR ALL)"}));
   EXPECT_EQ(updated_schema->FindTable("Users")->change_streams().size(), 1);
-  EXPECT_EQ(updated_schema->FindTable("Users")
-                ->change_streams_explicitly_tracking_table()
-                .size(),
-            0);
+  EXPECT_TRUE(updated_schema->FindChangeStream("C")->track_all());
   EXPECT_THAT(UpdateSchema(updated_schema.get(),
                            {
                                R"(
@@ -247,6 +246,355 @@ TEST_P(SchemaUpdaterTest, CanDropImplicitlyTrackedTablesColumns) {
                        R"(
       DROP TABLE Users)"}),
       StatusIs(error::DropTableWithChangeStream("Users", 1, "CS_Users")));
+}
+
+// A table can be dropped once a change stream that tracked it by explicit
+// columns, or by its primary key only, is altered to track something else.
+TEST_P(SchemaUpdaterTest, DropTableAfterAlterChangeStreamStopsTrackingIt) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto schema,
+      CreateSchema({R"(
+      CREATE TABLE T1 (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                    R"(
+      CREATE TABLE T2 (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                    R"(
+      CREATE TABLE T3 (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                    R"(CREATE CHANGE STREAM C FOR T1(c1), T2())"}));
+  // Neither table is tracked as a whole, but both are named in the FOR clause.
+  const ChangeStream* c = schema->FindChangeStream("C");
+  EXPECT_FALSE(c->track_all());
+  for (const char* table_name : {"T1", "T2"}) {
+    const Table* table = schema->FindTable(table_name);
+    EXPECT_EQ(table->FindChangeStream("C"), c);
+    EXPECT_FALSE(c->TracksWholeTable(table_name));
+  }
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"(DROP TABLE T1)"}),
+              StatusIs(error::DropTableWithChangeStream("T1", 1, "C")));
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"(DROP TABLE T2)"}),
+              StatusIs(error::DropTableWithChangeStream("T2", 1, "C")));
+
+  // Repointing the change stream at T3 releases T1 and T2.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C SET FOR T3)"}));
+  for (const char* table_name : {"T1", "T2"}) {
+    const Table* table = schema->FindTable(table_name);
+    EXPECT_TRUE(table->change_streams().empty());
+    EXPECT_EQ(table->FindChangeStream("C"), nullptr);
+  }
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"(DROP TABLE T3)"}),
+              StatusIs(error::DropTableWithChangeStream("T3", 1, "C")));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(), {R"(DROP TABLE T1)", R"(DROP TABLE T2)"}));
+  EXPECT_EQ(schema->FindTable("T1"), nullptr);
+  EXPECT_EQ(schema->FindTable("T2"), nullptr);
+
+  // Suspending the change stream releases T3, and the ALTER and the DROP can
+  // be part of the same batch.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C DROP FOR ALL)",
+                                  R"(DROP TABLE T3)"}));
+  EXPECT_EQ(schema->FindTable("T3"), nullptr);
+  EXPECT_NE(schema->FindChangeStream("C"), nullptr);
+}
+
+// Table and column names in a FOR clause must match the schema exactly,
+// including case, so a case variant is reported as a nonexistent object rather
+// than registering the change stream under a second, non-canonical name.
+TEST_P(SchemaUpdaterTest, ChangeStreamForClauseIsCaseSensitive) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({R"(
+      CREATE TABLE T (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )"}));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(CREATE CHANGE STREAM C FOR t)"}),
+      StatusIs(error::UnsupportedTrackedObjectOrNonExistentTableInChangeStream(
+          "C", "t")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(CREATE CHANGE STREAM C FOR T, t)"}),
+      StatusIs(error::UnsupportedTrackedObjectOrNonExistentTableInChangeStream(
+          "C", "t")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(CREATE CHANGE STREAM C FOR T(), t)"}),
+      StatusIs(error::UnsupportedTrackedObjectOrNonExistentTableInChangeStream(
+          "C", "t")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(CREATE CHANGE STREAM C FOR T(C1))"}),
+      StatusIs(error::NonexistentTrackedColumnInChangeStream("C", "C1", "T")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(CREATE CHANGE STREAM C FOR T(c1, C1))"}),
+      StatusIs(error::NonexistentTrackedColumnInChangeStream("C", "C1", "T")));
+
+  // The same checks apply to ALTER CHANGE STREAM SET FOR.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(), {R"(CREATE CHANGE STREAM C)"}));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C SET FOR t(), T)"}),
+      StatusIs(error::UnsupportedTrackedObjectOrNonExistentTableInChangeStream(
+          "C", "t")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(),
+                   {R"(ALTER CHANGE STREAM C SET FOR T(C1, c1))"}),
+      StatusIs(error::NonexistentTrackedColumnInChangeStream("C", "C1", "T")));
+
+  // A matching name is tracked under its canonical spelling, and adding a
+  // column to the table extends that single entry.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C SET FOR T)",
+                                          R"(
+      ALTER TABLE T ADD COLUMN c2 STRING(100)
+    )"}));
+  EXPECT_THAT(schema->FindChangeStream("C")->tracked_tables_columns(),
+              testing::UnorderedElementsAre(testing::Pair(
+                  "T", testing::UnorderedElementsAre("k1", "c1", "c2"))));
+}
+
+// A `FOR ALL` change stream never blocks DROP TABLE, even when it shares the
+// table with a change stream that names the table explicitly.
+TEST_P(SchemaUpdaterTest, DropTableWithForAllAndExplicitChangeStreams) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto schema, CreateSchema({R"(
+      CREATE TABLE T1 (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                                 R"(
+      CREATE TABLE T2 (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                                 R"(CREATE CHANGE STREAM C_all FOR ALL)",
+                                 R"(CREATE CHANGE STREAM C_col FOR T1(c1))"}));
+  const Table* t1 = schema->FindTable("T1");
+  EXPECT_EQ(t1->change_streams().size(), 2);
+  EXPECT_THAT(t1->change_streams_explicitly_tracking_table(),
+              ElementsAre(schema->FindChangeStream("C_col")));
+  // Only C_col blocks the drop, and only C_col is named in the error.
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"(DROP TABLE T1)"}),
+              StatusIs(error::DropTableWithChangeStream("T1", 1, "C_col")));
+
+  // Once C_col stops naming T1, the table can be dropped even though C_all
+  // still tracks it.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C_col SET FOR T2)"}));
+  t1 = schema->FindTable("T1");
+  EXPECT_EQ(t1->change_streams().size(), 1);
+  EXPECT_TRUE(t1->change_streams_explicitly_tracking_table().empty());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema,
+                       UpdateSchema(schema.get(), {R"(DROP TABLE T1)"}));
+  EXPECT_EQ(schema->FindTable("T1"), nullptr);
+}
+
+// When several change streams name a table, repointing one of them keeps the
+// table blocked by the others until they stop naming it too.
+TEST_P(SchemaUpdaterTest,
+       DropTableBlockedUntilAllExplicitChangeStreamsRelease) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema,
+                       CreateSchema({R"(
+      CREATE TABLE T1 (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                                     R"(
+      CREATE TABLE T2 (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                                     R"(CREATE CHANGE STREAM C1 FOR T1(c1))",
+                                     R"(CREATE CHANGE STREAM C2 FOR T1())"}));
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"(DROP TABLE T1)"}),
+              StatusIs(error::DropTableWithChangeStream("T1", 2, "C1,C2")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C1 SET FOR T2)"}));
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"(DROP TABLE T1)"}),
+              StatusIs(error::DropTableWithChangeStream("T1", 1, "C2")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C2 SET FOR T2)"}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema,
+                       UpdateSchema(schema.get(), {R"(DROP TABLE T1)"}));
+  EXPECT_EQ(schema->FindTable("T1"), nullptr);
+}
+
+// Only the change streams that name a column explicitly block dropping it, and
+// only those are reported in the error.
+TEST_P(SchemaUpdaterTest, DropColumnErrorListsOnlyExplicitlyTrackingStreams) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto schema,
+      CreateSchema({R"(
+      CREATE TABLE Users(
+        UserId     INT64 NOT NULL,
+        Name       STRING(MAX),
+        Age        INT64,
+      ) PRIMARY KEY (UserId)
+    )",
+                    R"(CREATE CHANGE STREAM CS_All FOR ALL)",
+                    R"(CREATE CHANGE STREAM CS_Users FOR Users)",
+                    R"(CREATE CHANGE STREAM CS_Name FOR Users(Name))"}));
+  const Column* name = schema->FindTable("Users")->FindColumn("Name");
+  EXPECT_EQ(name->change_streams().size(), 3);
+  EXPECT_THAT(name->change_streams_explicitly_tracking_column(),
+              ElementsAre(schema->FindChangeStream("CS_Name")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(ALTER TABLE Users DROP COLUMN Name)"}),
+      StatusIs(
+          error::DropColumnWithChangeStream("Users", "Name", 1, "CS_Name")));
+  // Age is only tracked by whole-table change streams, so it can be dropped.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(), {R"(ALTER TABLE Users DROP COLUMN Age)"}));
+  EXPECT_EQ(schema->FindTable("Users")->FindColumn("Age"), nullptr);
+}
+
+// A change stream tracks a table by its name; a synonym is rejected in the FOR
+// clause, which matches production.
+TEST_P(SchemaUpdaterTest, ChangeStreamForClauseRejectsSynonym) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema,
+                       CreateSchema({R"(
+      CREATE TABLE T (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                                     R"(ALTER TABLE T ADD SYNONYM S)",
+                                     R"(CREATE CHANGE STREAM C FOR T)"}));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(CREATE CHANGE STREAM C2 FOR S)"}),
+      StatusIs(error::UnsupportedTrackedObjectOrNonExistentTableInChangeStream(
+          "C2", "S")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(CREATE CHANGE STREAM C2 FOR S(c1))"}),
+      StatusIs(error::UnsupportedTrackedObjectOrNonExistentTableInChangeStream(
+          "C2", "S")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C SET FOR S)"}),
+      StatusIs(error::UnsupportedTrackedObjectOrNonExistentTableInChangeStream(
+          "C", "S")));
+}
+
+// Renaming a table keeps every change stream tracking it in sync: the FOR
+// clause and the tracked tables follow the new name, newly added columns are
+// still picked up, and DROP TABLE is still blocked by the streams that name it.
+TEST_P(SchemaUpdaterTest, RenameTableKeepsChangeStreamsInSync) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto schema, CreateSchema({R"(
+      CREATE TABLE T (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                                 R"(CREATE CHANGE STREAM C_all FOR ALL)",
+                                 R"(CREATE CHANGE STREAM C_table FOR T)",
+                                 R"(CREATE CHANGE STREAM C_col FOR T(c1))"}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(), {R"(ALTER TABLE T RENAME TO U)"}));
+  const Table* u = schema->FindTable("U");
+  ASSERT_NE(u, nullptr);
+  const ChangeStream* c_all = schema->FindChangeStream("C_all");
+  const ChangeStream* c_table = schema->FindChangeStream("C_table");
+  const ChangeStream* c_col = schema->FindChangeStream("C_col");
+  EXPECT_THAT(u->change_streams(), ElementsAre(c_all, c_table, c_col));
+  EXPECT_THAT(u->change_streams_explicitly_tracking_table(),
+              ElementsAre(c_table, c_col));
+  for (const ChangeStream* change_stream : {c_all, c_table, c_col}) {
+    EXPECT_TRUE(change_stream->tracked_tables_columns().contains("U"))
+        << change_stream->Name();
+    EXPECT_FALSE(change_stream->tracked_tables_columns().contains("T"))
+        << change_stream->Name();
+  }
+  EXPECT_TRUE(c_all->TracksWholeTable("U"));
+  EXPECT_TRUE(c_table->TracksWholeTable("U"));
+  EXPECT_FALSE(c_col->TracksWholeTable("U"));
+  EXPECT_EQ(c_table->for_clause()->tracked_tables().table_entry(0).table_name(),
+            "U");
+  EXPECT_EQ(c_col->for_clause()->tracked_tables().table_entry(0).table_name(),
+            "U");
+
+  // Whole-table change streams pick up a column added after the rename.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(),
+                           {R"(ALTER TABLE U ADD COLUMN c2 STRING(100))"}));
+  const Column* c2 = schema->FindTable("U")->FindColumn("c2");
+  EXPECT_THAT(c2->change_streams(),
+              ElementsAre(schema->FindChangeStream("C_all"),
+                          schema->FindChangeStream("C_table")));
+  EXPECT_THAT(
+      schema->FindChangeStream("C_table")->tracked_tables_columns().at("U"),
+      testing::Contains("c2"));
+
+  // The change streams that name the table still block dropping it, and
+  // dropping them releases it.
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"(DROP TABLE U)"}),
+      StatusIs(error::DropTableWithChangeStream("U", 2, "C_table,C_col")));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(), {R"(DROP CHANGE STREAM C_table)",
+                                          R"(DROP CHANGE STREAM C_col)"}));
+  EXPECT_THAT(schema->FindTable("U")->change_streams(),
+              ElementsAre(schema->FindChangeStream("C_all")));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, UpdateSchema(schema.get(), {R"(DROP TABLE U)"}));
+  EXPECT_EQ(schema->FindTable("U"), nullptr);
+}
+
+// RENAME TABLE renames several tables at once; every change stream naming any
+// of them follows.
+TEST_P(SchemaUpdaterTest, RenameTableStatementKeepsChangeStreamsInSync) {
+  if (GetParam() == POSTGRESQL) {
+    GTEST_SKIP() << "RENAME TABLE is not supported in PostgreSQL.";
+  }
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto schema, CreateSchema({R"(
+      CREATE TABLE T1 (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                                 R"(
+      CREATE TABLE T2 (
+        k1 INT64,
+        c1 STRING(100),
+      ) PRIMARY KEY (k1)
+    )",
+                                 R"(CREATE CHANGE STREAM C FOR T1, T2(c1))"}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(), {R"(RENAME TABLE T1 TO U1, T2 TO U2)"}));
+  const ChangeStream* c = schema->FindChangeStream("C");
+  EXPECT_THAT(schema->FindTable("U1")->change_streams(), ElementsAre(c));
+  EXPECT_THAT(schema->FindTable("U2")->change_streams(), ElementsAre(c));
+  EXPECT_TRUE(c->TracksWholeTable("U1"));
+  EXPECT_FALSE(c->TracksWholeTable("U2"));
+  EXPECT_TRUE(c->tracked_tables_columns().contains("U1"));
+  EXPECT_TRUE(c->tracked_tables_columns().contains("U2"));
+  EXPECT_EQ(c->tracked_tables_columns().size(), 2);
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"(DROP TABLE U1)"}),
+              StatusIs(error::DropTableWithChangeStream("U1", 1, "C")));
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"(DROP TABLE U2)"}),
+              StatusIs(error::DropTableWithChangeStream("U2", 1, "C")));
 }
 
 TEST_P(SchemaUpdaterTest, CreateChangeStreamTrackingInterleavedTables) {
@@ -334,7 +682,8 @@ TEST_P(SchemaUpdaterTest, CreateChangeStreamIfNotExistsIntermediateStatement) {
       testing::UnorderedElementsAre("k1", "c1", "c2"));
 }
 
-TEST_P(SchemaUpdaterTest, CreateChangeStream_NullOptions) {
+// Setting an option to NULL resets it to its default.
+TEST_P(SchemaUpdaterTest, AlterChangeStreamSetOptionsNullResetsToDefault) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({R"(
               CREATE TABLE Singers (
   SingerId STRING(20) NOT NULL,
@@ -342,13 +691,200 @@ TEST_P(SchemaUpdaterTest, CreateChangeStream_NullOptions) {
 ) PRIMARY KEY(SingerId)
             )",
                                                   R"(
-              CREATE CHANGE STREAM change_stream FOR Singers
+              CREATE CHANGE STREAM change_stream FOR Singers OPTIONS (
+                retention_period = '36h',
+                value_capture_type = 'NEW_ROW',
+                exclude_update = true
+              )
+            )"}));
+  const ChangeStream* change_stream = schema->FindChangeStream("change_stream");
+  ASSERT_NE(change_stream, nullptr);
+  EXPECT_EQ(change_stream->retention_period(), "36h");
+  EXPECT_EQ(change_stream->parsed_retention_period(), 36 * 60 * 60);
+  EXPECT_EQ(change_stream->value_capture_type(), "NEW_ROW");
+  EXPECT_EQ(change_stream->exclude_update(), true);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(
+          schema.get(),
+          {R"(ALTER CHANGE STREAM change_stream SET OPTIONS (value_capture_type = NULL, retention_period = NULL, exclude_update = NULL))"}));
+  change_stream = schema->FindChangeStream("change_stream");
+  ASSERT_NE(change_stream, nullptr);
+  EXPECT_EQ(change_stream->retention_period(), std::nullopt);
+  EXPECT_EQ(change_stream->parsed_retention_period(),
+            kChangeStreamRetentionPeriodDefaultSeconds);
+  EXPECT_EQ(change_stream->value_capture_type(), std::nullopt);
+  EXPECT_EQ(change_stream->exclude_update(), std::nullopt);
+  EXPECT_FALSE(change_stream->HasExplicitValidOptions());
+  EXPECT_TRUE(change_stream->options().empty());
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> ddl_statements,
+                       PrintDDLStatements(schema.get()));
+  if (GetParam() == POSTGRESQL) {
+    EXPECT_THAT(ddl_statements,
+                testing::Contains(testing::AllOf(
+                    HasSubstr("CREATE CHANGE STREAM change_stream"),
+                    testing::Not(HasSubstr("WITH")))));
+  } else {
+    EXPECT_THAT(ddl_statements,
+                testing::Contains("CREATE CHANGE STREAM change_stream FOR "
+                                  "Singers"));
+  }
+}
+
+// Every boolean option can be reset to its default with NULL, and NULL in
+// CREATE CHANGE STREAM leaves the option unset.
+TEST_P(SchemaUpdaterTest, ChangeStreamBooleanOptionsNullResetsToDefault) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({R"(
+              CREATE CHANGE STREAM change_stream OPTIONS (
+                exclude_insert = true,
+                exclude_update = true,
+                exclude_delete = true,
+                allow_txn_exclusion = true,
+                exclude_ttl_deletes = NULL
+              )
+            )"}));
+  const ChangeStream* change_stream = schema->FindChangeStream("change_stream");
+  ASSERT_NE(change_stream, nullptr);
+  EXPECT_EQ(change_stream->exclude_insert(), true);
+  EXPECT_EQ(change_stream->exclude_update(), true);
+  EXPECT_EQ(change_stream->exclude_delete(), true);
+  EXPECT_EQ(change_stream->allow_txn_exclusion(), true);
+  EXPECT_EQ(change_stream->exclude_ttl_deletes(), std::nullopt);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(
+          schema.get(),
+          {R"(ALTER CHANGE STREAM change_stream SET OPTIONS (exclude_insert = NULL, exclude_delete = NULL, allow_txn_exclusion = NULL))"}));
+  change_stream = schema->FindChangeStream("change_stream");
+  EXPECT_EQ(change_stream->exclude_insert(), std::nullopt);
+  EXPECT_EQ(change_stream->exclude_update(), true);
+  EXPECT_EQ(change_stream->exclude_delete(), std::nullopt);
+  EXPECT_EQ(change_stream->allow_txn_exclusion(), std::nullopt);
+  EXPECT_EQ(change_stream->exclude_ttl_deletes(), std::nullopt);
+  EXPECT_EQ(change_stream->options().size(), 1);
+  EXPECT_EQ(change_stream->options().Get(0).option_name(), "exclude_update");
+}
+
+// Options that are not mentioned in ALTER CHANGE STREAM SET OPTIONS keep their
+// values, and the printed DDL lists all of the options that are in effect.
+TEST_P(SchemaUpdaterTest, AlterChangeStreamSetOptionsMergesExistingOptions) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({R"(
+              CREATE TABLE Singers (
+  SingerId STRING(20) NOT NULL,
+  Name STRING(20),
+) PRIMARY KEY(SingerId)
+            )",
+                                                  R"(
+              CREATE CHANGE STREAM change_stream FOR Singers OPTIONS (
+                retention_period = '7d',
+                value_capture_type = 'NEW_ROW',
+                exclude_insert = true,
+                exclude_ttl_deletes = true
+              )
             )"}));
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       schema,
       UpdateSchema(
           schema.get(),
-          {R"(ALTER CHANGE STREAM change_stream SET OPTIONS (value_capture_type = NULL, retention_period = NULL))"}));
+          {R"(ALTER CHANGE STREAM change_stream SET OPTIONS (exclude_delete = true))"}));
+  const ChangeStream* change_stream = schema->FindChangeStream("change_stream");
+  ASSERT_NE(change_stream, nullptr);
+  EXPECT_EQ(change_stream->retention_period(), "7d");
+  EXPECT_EQ(change_stream->value_capture_type(), "NEW_ROW");
+  EXPECT_EQ(change_stream->exclude_insert(), true);
+  EXPECT_EQ(change_stream->exclude_delete(), true);
+  EXPECT_EQ(change_stream->exclude_ttl_deletes(), true);
+  EXPECT_EQ(change_stream->exclude_update(), std::nullopt);
+
+  // The options are reported in the same canonical order as production,
+  // regardless of the order in which they were set.
+  std::vector<std::string> option_names;
+  for (const ddl::SetOption& option : change_stream->options()) {
+    option_names.push_back(option.option_name());
+  }
+  EXPECT_THAT(option_names,
+              testing::ElementsAre("value_capture_type", "retention_period",
+                                   "exclude_insert", "exclude_delete",
+                                   "exclude_ttl_deletes"));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> ddl_statements,
+                       PrintDDLStatements(schema.get()));
+  if (GetParam() == POSTGRESQL) {
+    EXPECT_THAT(ddl_statements,
+                testing::Contains(HasSubstr(
+                    "WITH (value_capture_type = 'NEW_ROW', retention_period = "
+                    "'7d', exclude_insert = true, exclude_delete = true, "
+                    "exclude_ttl_deletes = true)")));
+  } else {
+    EXPECT_THAT(ddl_statements,
+                testing::Contains(
+                    "CREATE CHANGE STREAM change_stream FOR Singers OPTIONS ( "
+                    "value_capture_type = 'NEW_ROW', retention_period = '7d', "
+                    "exclude_insert = true, exclude_delete = true, "
+                    "exclude_ttl_deletes = true )"));
+  }
+}
+
+// Successive ALTER CHANGE STREAM SET OPTIONS statements accumulate: a later
+// statement overrides the options it mentions and keeps the rest, and the
+// printed DDL lists the options in canonical order, not in the order they were
+// last set.
+TEST_P(SchemaUpdaterTest, AlterChangeStreamSetOptionsOverridesAndAccumulates) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({R"(
+              CREATE TABLE Singers (
+  SingerId STRING(20) NOT NULL,
+  Name STRING(20),
+) PRIMARY KEY(SingerId)
+            )",
+                                                  R"(
+              CREATE CHANGE STREAM change_stream FOR Singers OPTIONS (
+                retention_period = '7d',
+                exclude_ttl_deletes = true
+              )
+            )"}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(
+          schema.get(),
+          {R"(ALTER CHANGE STREAM change_stream SET OPTIONS (retention_period = '2d', allow_txn_exclusion = true))",
+           R"(ALTER CHANGE STREAM change_stream SET OPTIONS (exclude_delete = true))"}));
+  const ChangeStream* change_stream = schema->FindChangeStream("change_stream");
+  ASSERT_NE(change_stream, nullptr);
+  EXPECT_EQ(change_stream->retention_period(), "2d");
+  EXPECT_EQ(change_stream->exclude_delete(), true);
+  EXPECT_EQ(change_stream->allow_txn_exclusion(), true);
+  EXPECT_EQ(change_stream->exclude_ttl_deletes(), true);
+  EXPECT_EQ(change_stream->value_capture_type(), std::nullopt);
+
+  // allow_txn_exclusion sits between exclude_delete and exclude_ttl_deletes in
+  // the canonical order.
+  std::vector<std::string> option_names;
+  for (const ddl::SetOption& option : change_stream->options()) {
+    option_names.push_back(option.option_name());
+  }
+  EXPECT_THAT(option_names, testing::ElementsAre(
+                                "retention_period", "exclude_delete",
+                                "allow_txn_exclusion", "exclude_ttl_deletes"));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> ddl_statements,
+                       PrintDDLStatements(schema.get()));
+  if (GetParam() == POSTGRESQL) {
+    EXPECT_THAT(
+        ddl_statements,
+        testing::Contains(HasSubstr(
+            "WITH (retention_period = '2d', exclude_delete = true, "
+            "allow_txn_exclusion = true, exclude_ttl_deletes = true)")));
+  } else {
+    EXPECT_THAT(
+        ddl_statements,
+        testing::Contains(
+            "CREATE CHANGE STREAM change_stream FOR Singers OPTIONS ( "
+            "retention_period = '2d', exclude_delete = true, "
+            "allow_txn_exclusion = true, exclude_ttl_deletes = true )"));
+  }
 }
 
 TEST_P(SchemaUpdaterTest, CreateChangeStreamRegisteredSuccessfully) {
@@ -386,7 +922,9 @@ TEST_P(SchemaUpdaterTest, AlterChangeStreamImplicitlyTrackingEntireTable) {
                                                   R"(
               CREATE CHANGE STREAM change_stream_test_table FOR test_table(string_col)
             )"}));
-  EXPECT_EQ(schema->FindTable("test_table")->change_streams().size(), 0);
+  EXPECT_EQ(schema->FindTable("test_table")->change_streams().size(), 1);
+  EXPECT_FALSE(schema->FindChangeStream("change_stream_test_table")
+                   ->TracksWholeTable("test_table"));
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, UpdateSchema(schema.get(), {R"(
               ALTER CHANGE STREAM change_stream_test_table SET FOR ALL
             )"}));
@@ -403,10 +941,14 @@ TEST_P(SchemaUpdaterTest, AlterChangeStreamImplicitlyTrackingEntireTable) {
   EXPECT_EQ(schema->FindTable("test_table")->change_streams().size(), 1);
   EXPECT_EQ(schema->FindTable("test_table")->change_streams()[0]->Name(),
             "change_stream_test_table");
+  EXPECT_TRUE(schema->FindChangeStream("change_stream_test_table")
+                  ->TracksWholeTable("test_table"));
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, UpdateSchema(schema.get(), {R"(
               ALTER CHANGE STREAM change_stream_test_table SET FOR test_table(bool_col)
             )"}));
-  EXPECT_EQ(schema->FindTable("test_table")->change_streams().size(), 0);
+  EXPECT_EQ(schema->FindTable("test_table")->change_streams().size(), 1);
+  EXPECT_FALSE(schema->FindChangeStream("change_stream_test_table")
+                   ->TracksWholeTable("test_table"));
   EXPECT_EQ(schema->FindTable("test_table")
                 ->FindColumn("bool_col")
                 ->change_streams()
@@ -421,6 +963,8 @@ TEST_P(SchemaUpdaterTest, AlterChangeStreamImplicitlyTrackingEntireTable) {
               ALTER CHANGE STREAM change_stream_test_table SET FOR test_table
             )"}));
   EXPECT_EQ(schema->FindTable("test_table")->change_streams().size(), 1);
+  EXPECT_TRUE(schema->FindChangeStream("change_stream_test_table")
+                  ->TracksWholeTable("test_table"));
 }
 
 // Make sure change_streams of the table object is updated
@@ -531,9 +1075,8 @@ TEST_P(SchemaUpdaterTest,
             0);
 }
 
-// Change stremas tracking the entire table by explicitly tracks all of the
-// table's columns should not be included in the table's list of
-// change_streams.
+// A change stream that names only some of a table's columns is registered on
+// the table, but does not track the whole table.
 TEST_P(SchemaUpdaterTest,
        CreateChangeStreamExplicitlyTrackingAllColumnsInATable) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({R"(
@@ -547,7 +1090,9 @@ TEST_P(SchemaUpdaterTest,
             )"}));
   // Make sure change stremas explicitly tracking columns of a table doesn't
   // count to change streams tracking the entire table
-  EXPECT_EQ(schema->FindTable("test_table")->change_streams().size(), 0);
+  EXPECT_EQ(schema->FindTable("test_table")->change_streams().size(), 1);
+  EXPECT_FALSE(schema->FindChangeStream("change_stream_test_table")
+                   ->TracksWholeTable("test_table"));
   EXPECT_EQ(schema->FindTable("test_table")
                 ->FindColumn("string_col")
                 ->change_streams()[0]
@@ -568,8 +1113,9 @@ TEST_P(SchemaUpdaterTest, CreateChangeStreamExplicitlyTrackingColumns) {
   const ChangeStream* change_stream =
       schema->FindChangeStream("change_stream_test_table");
   EXPECT_EQ(change_stream->tracked_tables_columns()["test_table"].size(), 1);
-  ASSERT_FALSE(
+  ASSERT_TRUE(
       schema->FindTable("test_table")->FindChangeStream(change_stream->Name()));
+  EXPECT_FALSE(change_stream->TracksWholeTable("test_table"));
   ASSERT_TRUE(schema->FindTable("test_table")
                   ->FindColumn("string_col")
                   ->FindChangeStream(change_stream->Name()));
@@ -685,12 +1231,13 @@ TEST_P(SchemaUpdaterTest, AlterChangeStreamSetForClauseTrackOnlyPK) {
   EXPECT_EQ(col1->change_streams().size(), 0);
   EXPECT_EQ(col2->change_streams().size(), 0);
   EXPECT_EQ(pk_col->change_streams().size(), 0);
-  EXPECT_EQ(table->change_streams().size(), 0);
+  EXPECT_EQ(table->change_streams().size(), 1);
   const ChangeStream* change_stream =
       schema->FindChangeStream("change_stream_test_table");
   ASSERT_TRUE(!col1->FindChangeStream(change_stream->Name()));
   ASSERT_TRUE(!col2->FindChangeStream(change_stream->Name()));
-  ASSERT_TRUE(!table->FindChangeStream(change_stream->Name()));
+  ASSERT_TRUE(table->FindChangeStream(change_stream->Name()));
+  EXPECT_FALSE(change_stream->TracksWholeTable("test_table"));
 }
 
 TEST_P(SchemaUpdaterTest, AlterChangeStreamDropForClause) {
@@ -882,6 +1429,19 @@ TEST_P(SchemaUpdaterTest, SetOptions_PartitionMode) {
       UpdateSchema(schema.get(), {R"(CREATE CHANGE STREAM C_invalid OPTIONS
             ( partition_mode = 'INVALID_MODE' ))"}),
       StatusIs(error::InvalidChangeStreamPartitionMode("INVALID_MODE")));
+
+  // Setting partition_mode to NULL means IMMUTABLE_KEY_RANGE, so it is rejected
+  // for a MUTABLE_KEY_RANGE change stream and clears the option for an
+  // IMMUTABLE_KEY_RANGE one.
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C1 SET OPTIONS
+            ( partition_mode = NULL ))"}),
+              StatusIs(error::AlterChangeStreamPartitionModeNotAllowed(
+                  "C1", kChangeStreamPartitionModeMutableKeyRange)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(), {R"(ALTER CHANGE STREAM C2 SET OPTIONS
+            ( partition_mode = NULL ))"}));
+  EXPECT_EQ(schema->FindChangeStream("C2")->partition_mode(), std::nullopt);
+  EXPECT_TRUE(schema->FindChangeStream("C2")->options().empty());
 }
 
 TEST_P(SchemaUpdaterTest, SetOptions_PartitionModeOptionsDisabled) {

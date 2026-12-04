@@ -113,6 +113,10 @@ typedef struct core_yy_extra_type
 	/* state variables for literal-lexing warnings */
 	bool		warn_on_first_escape;
 	bool		saw_non_ascii;
+
+	/* SPANGRES BEGIN: depth of nesting in slash-star-at hints */
+	int			spangres_hint_depth;
+	/* SPANGRES END */
 } core_yy_extra_type;
 
 /*

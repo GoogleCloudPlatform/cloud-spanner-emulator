@@ -42,6 +42,22 @@ namespace spanner {
 namespace emulator {
 namespace frontend {
 
+// If the transaction isolation level is REPEATABLE_READ, sets the
+// snapshot_timestamp field in the CommitResponse. The snapshot timestamp is
+// set to 1ms before the commit timestamp to reflect that reads in repeatable
+// read transactions occur at a snapshot before commit.
+absl::Status MaybeSetSnapshotTimestamp(absl::Time commit_timestamp,
+                                       const Transaction& txn,
+                                       spanner_api::CommitResponse* response) {
+  if (txn.GetIsolationLevel() ==
+      spanner_api::TransactionOptions::REPEATABLE_READ) {
+    absl::Time snapshot_timestamp = commit_timestamp - absl::Microseconds(1);
+    GOOGLESQL_ASSIGN_OR_RETURN(*response->mutable_snapshot_timestamp(),
+                     TimestampToProto(snapshot_timestamp));
+  }
+  return absl::OkStatus();
+}
+
 // Begins a new transaction.
 absl::Status BeginTransaction(
     RequestContext* ctx, const spanner_api::BeginTransactionRequest* request,
@@ -131,6 +147,8 @@ absl::Status Commit(RequestContext* ctx,
       GOOGLESQL_ASSIGN_OR_RETURN(absl::Time commit_timestamp, txn->GetCommitTimestamp());
       GOOGLESQL_ASSIGN_OR_RETURN(*response->mutable_commit_timestamp(),
                        TimestampToProto(commit_timestamp));
+      GOOGLESQL_RETURN_IF_ERROR(
+          MaybeSetSnapshotTimestamp(commit_timestamp, *txn, response));
       return absl::OkStatus();
     }
 
@@ -154,6 +172,8 @@ absl::Status Commit(RequestContext* ctx,
     GOOGLESQL_ASSIGN_OR_RETURN(absl::Time commit_timestamp, txn->GetCommitTimestamp());
     GOOGLESQL_ASSIGN_OR_RETURN(*response->mutable_commit_timestamp(),
                      TimestampToProto(commit_timestamp));
+    GOOGLESQL_RETURN_IF_ERROR(
+        MaybeSetSnapshotTimestamp(commit_timestamp, *txn, response));
     return absl::OkStatus();
   });
 }

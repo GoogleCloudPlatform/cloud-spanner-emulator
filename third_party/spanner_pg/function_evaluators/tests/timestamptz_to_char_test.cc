@@ -29,9 +29,12 @@
 // MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 //------------------------------------------------------------------------------
 
+#include <string>
+
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "absl/status/status.h"
 #include "absl/time/civil_time.h"
 #include "absl/time/time.h"
 #include "third_party/spanner_pg/function_evaluators/tests/test_base.h"
@@ -42,10 +45,12 @@
 namespace postgres_translator::function_evaluators {
 namespace {
 
+using ::testing::HasSubstr;
 using ::testing::IsNull;
 using ::testing::Pointee;
 using ::testing::StrEq;
 using ::googlesql_base::testing::IsOkAndHolds;
+using ::googlesql_base::testing::StatusIs;
 
 constexpr char kDefaultTimezone[] = "UTC";
 
@@ -133,6 +138,53 @@ TEST_F(PgEvaluatorTest, SupportsPosixTimezones) {
   GOOGLESQL_ASSERT_OK(InitTimezone("Etc/GMT+12"));
   EXPECT_THAT(PgTimestampTzToChar(time, "YYYY-MM-DD HH24:MI:SS.US TZ"),
               IsOkAndHolds(Pointee(StrEq("2000-01-01 15:04:05.123456 -12"))));
+  CleanupTimezone();
+
+  CleanupPostgresDateTimeCache();
+}
+
+TEST_F(PgEvaluatorTest, RejectsOversizedPosixTimezoneAbbreviations) {
+  // 24-byte abbreviation ("LIBC:" + 19 * 'A') fits within 2 * DCH_MAX_ITEM_SIZ.
+  const std::string max_valid_tz_name = "libc:" + std::string(19, 'A') + "0";
+  GOOGLESQL_ASSERT_OK(InitTimezone(max_valid_tz_name.c_str()));
+  EXPECT_THAT(PgTimestampTzToChar(absl::UnixEpoch(), "TZ"),
+              IsOkAndHolds(Pointee(StrEq("LIBC:" + std::string(19, 'A')))));
+  EXPECT_THAT(PgTimestampTzToChar(absl::UnixEpoch(), "tz"),
+              IsOkAndHolds(Pointee(StrEq("libc:" + std::string(19, 'a')))));
+  CleanupTimezone();
+
+  // 25-byte abbreviation ("LIBC:" + 20 * 'A') exceeds 2 * DCH_MAX_ITEM_SIZ.
+  const std::string min_oversized_tz_name =
+      "libc:" + std::string(20, 'A') + "0";
+  GOOGLESQL_ASSERT_OK(InitTimezone(min_oversized_tz_name.c_str()));
+  EXPECT_THAT(
+      PgTimestampTzToChar(absl::UnixEpoch(), "TZ"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("timezone abbreviation format value too long")));
+  EXPECT_THAT(
+      PgTimestampTzToChar(absl::UnixEpoch(), "tz"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("timezone abbreviation format value too long")));
+  CleanupTimezone();
+
+  // 254-byte abbreviation with 350 repeated TZ tokens (standalone malloc chunk)
+  // and single tz token (intra-AllocBlock pfree path).
+  const std::string max_len_tz_name = "libc:" + std::string(249, 'A') + "0";
+  std::string repeated_tz_format;
+  repeated_tz_format.reserve(700);
+  for (int i = 0; i < 350; ++i) {
+    repeated_tz_format += "TZ";
+  }
+
+  GOOGLESQL_ASSERT_OK(InitTimezone(max_len_tz_name.c_str()));
+  EXPECT_THAT(
+      PgTimestampTzToChar(absl::UnixEpoch(), repeated_tz_format),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("timezone abbreviation format value too long")));
+  EXPECT_THAT(
+      PgTimestampTzToChar(absl::UnixEpoch(), "tz"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("timezone abbreviation format value too long")));
   CleanupTimezone();
 
   CleanupPostgresDateTimeCache();

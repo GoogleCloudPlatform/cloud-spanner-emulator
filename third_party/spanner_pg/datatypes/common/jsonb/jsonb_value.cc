@@ -35,8 +35,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -45,7 +47,7 @@
 #include <variant>
 #include <vector>
 
-#include "googlesql/base/logging.h"
+#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -61,8 +63,12 @@
 #include "third_party/spanner_pg/datatypes/common/numeric_core.h"
 #include "third_party/spanner_pg/datatypes/common/pg_numeric_parse.h"
 #include "third_party/spanner_pg/datatypes/extended/pg_numeric_type.h"
+#include "third_party/spanner_pg/errors/error_catalog.h"
+#include "third_party/spanner_pg/interface/ereport.h"
+#include "third_party/spanner_pg/postgres_includes/all.h"  // IWYU pragma: keep
 #include "googlesql/base/ret_check.h"
 #include "googlesql/base/status_macros.h"
+#include "googlesql/common/utf_util.h"
 
 namespace postgres_translator::spangres::datatypes::common::jsonb {
 
@@ -497,13 +503,8 @@ absl::Status PgJsonbValue::CreateMemberIfNotExists(absl::string_view key) {
         absl::StrCat("Member already exists: ", key));
   }
 
-  if (absl::StrContains(key, '\0')) {
-    return absl::InvalidArgumentError(
-        "unsupported Unicode escape sequence \n DETAIL: \\u0000 cannot be "
-        "converted to text.");
-  }
+  GOOGLESQL_RETURN_IF_ERROR(ValidateJsonbString(key));
 
-  std::string key_str(key);
   std::string serialization_output_buffer;
   nlohmann::detail::serializer<nlohmann::basic_json<>> serializer(
       nlohmann::detail::output_adapter<char>(serialization_output_buffer),
@@ -789,6 +790,283 @@ TreeNode* PgJsonbValue::CreateTreeNode(NodeType tag) {
   return tree_nodes_->back().get();
 }
 
+namespace {
+
+int GetTypeOrder(NodeType type) {
+  switch (type) {
+    case NodeType::kNull:
+      return 0;
+    case NodeType::kString:
+      return 1;
+    case NodeType::kNumeric:
+      return 2;
+    case NodeType::kTrue:
+    case NodeType::kFalse:
+      return 3;
+    case NodeType::kArray:
+      return 4;
+    case NodeType::kObject:
+      return 5;
+  }
+  return std::numeric_limits<int>::max();
+}
+
+absl::string_view CanonicalizeJsonbNumeric(absl::string_view num) {
+  if (absl::StrContains(num, '.')) {
+    while (!num.empty() && num.back() == '0') {
+      num.remove_suffix(1);
+    }
+    if (!num.empty() && num.back() == '.') {
+      num.remove_suffix(1);
+    }
+  }
+  if (num == "-0") {
+    return "0";
+  }
+  return num;
+}
+
+// Compares two scalar nodes of the same type. Both arguments *must* have
+// identical node types.
+std::partial_ordering CompareScalarNodes(const TreeNode* lhs,
+                                         const TreeNode* rhs) {
+  switch (lhs->tag) {
+    case NodeType::kNull:
+      return std::partial_ordering::equivalent;
+    case NodeType::kString:
+      return std::get<std::string>(lhs->value) <=>
+             std::get<std::string>(rhs->value);
+    case NodeType::kNumeric: {
+      const std::string& lhs_str = std::get<std::string>(lhs->value);
+      const std::string& rhs_str = std::get<std::string>(rhs->value);
+      if (CanonicalizeJsonbNumeric(lhs_str) ==
+          CanonicalizeJsonbNumeric(rhs_str)) {
+        return std::partial_ordering::equivalent;
+      }
+      auto lhs_numeric = CreatePgNumericValue(lhs_str);
+      ABSL_DCHECK_OK(lhs_numeric);
+      auto rhs_numeric = CreatePgNumericValue(rhs_str);
+      ABSL_DCHECK_OK(rhs_numeric);
+      if (!lhs_numeric.ok() || !rhs_numeric.ok()) {
+        return std::partial_ordering::unordered;
+      }
+      return lhs_numeric->LessThan(*rhs_numeric)
+                 ? std::partial_ordering::less
+                 : std::partial_ordering::greater;
+    }
+    case NodeType::kTrue:
+    case NodeType::kFalse:
+      return (lhs->tag == NodeType::kTrue) <=> (rhs->tag == NodeType::kTrue);
+    default:
+      return std::partial_ordering::unordered;
+  }
+}
+
+// Compares two JSONB values without any special handling for top-level empty
+// arrays.
+std::partial_ordering CompareJsonbNodes(const TreeNode* lhs_rep,
+                                        const TreeNode* rhs_rep,
+                                        size_t depth_estimate) {
+  struct CompareStackFrame {
+    const TreeNode* lhs;
+    const TreeNode* rhs;
+    size_t array_index = 0;
+    JsonbObject::const_iterator lhs_obj_itr;
+    JsonbObject::const_iterator rhs_obj_itr;
+  };
+
+  std::vector<CompareStackFrame> stack;
+  stack.reserve(depth_estimate);
+
+  auto compare_or_push =
+      [&](const TreeNode* l,
+          const TreeNode* r) -> std::optional<std::partial_ordering> {
+    auto lhs_ord = GetTypeOrder(l->tag);
+    auto rhs_ord = GetTypeOrder(r->tag);
+    if (lhs_ord != rhs_ord) {
+      return lhs_ord <=> rhs_ord;
+    }
+    if (l->tag == NodeType::kArray) {
+      const auto& l_arr = std::get<JsonbArray>(l->value);
+      const auto& r_arr = std::get<JsonbArray>(r->value);
+      if (l_arr.size() != r_arr.size()) {
+        return l_arr.size() <=> r_arr.size();
+      }
+      if (!l_arr.empty()) {
+        stack.push_back(
+            {l, r, /*array_index=*/0, /*lhs_obj_itr=*/{}, /*rhs_obj_itr=*/{}});
+      }
+      return std::nullopt;
+    }
+    if (l->tag == NodeType::kObject) {
+      const auto& l_obj = std::get<JsonbObject>(l->value);
+      const auto& r_obj = std::get<JsonbObject>(r->value);
+      if (l_obj.size() != r_obj.size()) {
+        return l_obj.size() <=> r_obj.size();
+      }
+      if (!l_obj.empty()) {
+        stack.push_back(
+            {l, r, /*array_index=*/0, l_obj.cbegin(), r_obj.cbegin()});
+      }
+      return std::nullopt;
+    }
+    return CompareScalarNodes(l, r);
+  };
+
+  if (auto cmp = compare_or_push(lhs_rep, rhs_rep); cmp.has_value()) {
+    return *cmp;
+  }
+
+  while (!stack.empty()) {
+    auto& frame = stack.back();
+    if (frame.lhs->tag == NodeType::kArray) {
+      const auto& l_arr = std::get<JsonbArray>(frame.lhs->value);
+      const auto& r_arr = std::get<JsonbArray>(frame.rhs->value);
+      if (frame.array_index < l_arr.size()) {
+        const TreeNode* child_l = l_arr[frame.array_index];
+        const TreeNode* child_r = r_arr[frame.array_index];
+        frame.array_index++;
+        if (auto cmp = compare_or_push(child_l, child_r); cmp.has_value()) {
+          if (*cmp != 0) {
+            return *cmp;
+          }
+        }
+      } else {
+        stack.pop_back();
+      }
+    } else {
+      ABSL_DCHECK_EQ(frame.lhs->tag, NodeType::kObject);
+      const auto& l_obj = std::get<JsonbObject>(frame.lhs->value);
+      if (frame.lhs_obj_itr != l_obj.cend()) {
+        const auto& lhs_entry = *frame.lhs_obj_itr;
+        const auto& rhs_entry = *frame.rhs_obj_itr;
+        ++frame.lhs_obj_itr;
+        ++frame.rhs_obj_itr;
+        if (auto cmp = lhs_entry.first <=> rhs_entry.first; cmp != 0) {
+          return cmp;
+        }
+        const TreeNode* child_l = lhs_entry.second.first;
+        const TreeNode* child_r = rhs_entry.second.first;
+        if (auto cmp = compare_or_push(child_l, child_r); cmp.has_value()) {
+          if (*cmp != 0) {
+            return *cmp;
+          }
+        }
+      } else {
+        stack.pop_back();
+      }
+    }
+  }
+
+  return std::partial_ordering::equivalent;
+}
+
+}  // namespace
+
+bool operator==(const PgJsonbValue& lhs, const PgJsonbValue& rhs) {
+  return std::is_eq(lhs <=> rhs);
+}
+
+std::partial_ordering operator<=>(const PgJsonbValue& lhs,
+                                  const PgJsonbValue& rhs) {
+  // Null < String < Number < Boolean < Array < Object
+  auto lhs_type_ord = GetTypeOrder(lhs.GetNodeType());
+  auto rhs_type_ord = GetTypeOrder(rhs.GetNodeType());
+
+  // Matches PostgreSQL's special handling of empty top-level arrays.
+  // PostgreSQL sorts these less than null for historical reasons.
+  if (lhs.IsArray() && lhs.GetArraySize() == 0) {
+    lhs_type_ord = -1;
+  }
+  if (rhs.IsArray() && rhs.GetArraySize() == 0) {
+    rhs_type_ord = -1;
+  }
+  if (lhs_type_ord != rhs_type_ord) {
+    return lhs_type_ord <=> rhs_type_ord;
+  }
+
+  return CompareJsonbNodes(
+      lhs.rep_, rhs.rep_,
+      std::max(lhs.max_depth_estimate_, rhs.max_depth_estimate_));
+}
+
+absl::HashState PgJsonbValue::HashValue(absl::HashState state) const {
+  struct HashStackFrame {
+    const TreeNode* node;
+    size_t array_index = 0;
+    JsonbObject::const_iterator object_itr;
+  };
+
+  std::vector<HashStackFrame> stack;
+  stack.reserve(max_depth_estimate_);
+
+  auto process_node = [&](const TreeNode* node) {
+    switch (node->tag) {
+      case NodeType::kNull:
+      case NodeType::kTrue:
+      case NodeType::kFalse:
+        state = absl::HashState::combine(std::move(state), node->tag);
+        break;
+      case NodeType::kString:
+        state = absl::HashState::combine(
+            std::move(state), NodeType::kString,
+            std::get<std::string>(node->value));
+        break;
+      case NodeType::kNumeric:
+        state = absl::HashState::combine(
+            std::move(state), NodeType::kNumeric,
+            CanonicalizeJsonbNumeric(std::get<std::string>(node->value)));
+        break;
+      case NodeType::kArray: {
+        const auto& arr = std::get<JsonbArray>(node->value);
+        state = absl::HashState::combine(std::move(state), NodeType::kArray,
+                                         arr.size());
+        if (!arr.empty()) {
+          stack.push_back({node, 0, {}});
+        }
+        break;
+      }
+      case NodeType::kObject: {
+        const auto& obj = std::get<JsonbObject>(node->value);
+        state = absl::HashState::combine(std::move(state), NodeType::kObject,
+                                         obj.size());
+        if (!obj.empty()) {
+          stack.push_back({node, 0, obj.cbegin()});
+        }
+        break;
+      }
+    }
+  };
+
+  process_node(rep_);
+
+  while (!stack.empty()) {
+    auto& frame = stack.back();
+    if (frame.node->tag == NodeType::kArray) {
+      const auto& arr = std::get<JsonbArray>(frame.node->value);
+      if (frame.array_index < arr.size()) {
+        const TreeNode* child = arr[frame.array_index++];
+        process_node(child);
+      } else {
+        stack.pop_back();
+      }
+    } else {
+      ABSL_DCHECK_EQ(frame.node->tag, NodeType::kObject);
+      const auto& obj = std::get<JsonbObject>(frame.node->value);
+      if (frame.object_itr != obj.cend()) {
+        const auto& member = *frame.object_itr;
+        ++frame.object_itr;
+        state = absl::HashState::combine(std::move(state), member.first);
+        process_node(member.second.first);
+      } else {
+        stack.pop_back();
+      }
+    }
+  }
+
+  return state;
+}
+
 absl::StatusOr<absl::Cord> ParseJsonb(absl::string_view json) {
   std::vector<std::unique_ptr<TreeNode>> tree_nodes;
   GOOGLESQL_ASSIGN_OR_RETURN(PgJsonbValue result, PgJsonbValue::Parse(json, &tree_nodes));
@@ -797,51 +1075,43 @@ absl::StatusOr<absl::Cord> ParseJsonb(absl::string_view json) {
 }
 
 std::string SerializeJsonbString(absl::string_view value) {
-  return nlohmann::json(value).dump();
+  ABSL_DCHECK(IsValidJsonbString(value));
+  return nlohmann::json(value).dump(-1, ' ', false,
+                                    nlohmann::json::error_handler_t::replace);
+}
+
+namespace {
+
+absl::Status MakeInvalidByteSequenceError(absl::string_view byte_seq) {
+  std::string message =
+      absl::StrCat("invalid byte sequence for encoding \"UTF8\": ", byte_seq);
+  ErrorData error_data = {};  // NOLINT(misc-include-cleaner)
+  error_data.message = message.data();
+  error_data.elevel = PgErrorLevel::PG_ERROR;  // NOLINT(misc-include-cleaner)
+  error_data.sqlerrcode =
+      ERRCODE_CHARACTER_NOT_IN_REPERTOIRE;  // NOLINT(misc-include-cleaner)
+  return ::spangres::character_not_in_repertoire::
+      InvalidByteSequenceForEncoding(
+          postgres_translator::PostgresEreportException(&error_data));
+}
+
+}  // namespace
+
+absl::Status ValidateJsonbString(absl::string_view str) {
+  if (absl::StrContains(str, '\0')) {
+    return MakeInvalidByteSequenceError("0x00");
+  }
+  const size_t valid_len = googlesql::SpanWellFormedUTF8(str);
+  if (valid_len < str.size()) {
+    return MakeInvalidByteSequenceError(absl::StrCat(
+        "0x",
+        absl::Hex(static_cast<uint8_t>(str[valid_len]), absl::kZeroPad2)));
+  }
+  return absl::OkStatus();
 }
 
 bool IsValidJsonbString(absl::string_view str) {
-  return !absl::StrContains(str, '\0');
-}
-
-bool ScalarJsonbEquals(PgJsonbValue& input, PgJsonbValue& target) {
-  ABSL_DCHECK(!input.IsObject());
-  ABSL_DCHECK(!input.IsArray());
-
-  if (input.IsNull()) {
-    return target.IsNull();
-  }
-  if (input.IsBoolean()) {
-    if (!target.IsBoolean()) {
-      return false;
-    }
-    return input.GetBoolean() == target.GetBoolean();
-  }
-  if (input.IsNumeric()) {
-    if (!target.IsNumeric()) {
-      return false;
-    }
-
-    // Use the PG.NUMERIC implementation to compare the numeric values.
-    auto in1_numeric = CreatePgNumericValue(input.GetNumeric());
-    ABSL_DCHECK(in1_numeric.ok()) << "Failed to create PG.NUMERIC value from input: "
-                             << input.GetNumeric();
-    auto in2_numeric = CreatePgNumericValue(target.GetNumeric());
-    ABSL_DCHECK(in2_numeric.ok())
-        << "Failed to create PG.NUMERIC value from target: "
-        << target.GetNumeric();
-
-    return in1_numeric.value() == in2_numeric.value();
-  }
-  if (input.IsString()) {
-    if (!target.IsString()) {
-      return false;
-    }
-    return input.GetString() == target.GetString();
-  }
-  ABSL_DCHECK(false) << "ScalarJsonbEquals called with non-scalar input: "
-                << input.Serialize();
-  return false;
+  return !absl::StrContains(str, '\0') && googlesql::IsWellFormedUTF8(str);
 }
 
 bool JsonbContainsImpl(PgJsonbValue& input, PgJsonbValue& target,
@@ -902,7 +1172,7 @@ bool JsonbContainsImpl(PgJsonbValue& input, PgJsonbValue& target,
   }
 
   // The `input` and `target` are both a scalar value.
-  return ScalarJsonbEquals(input, target);
+  return input == target;
 }
 
 bool JsonbContains(PgJsonbValue& input, PgJsonbValue& target) {

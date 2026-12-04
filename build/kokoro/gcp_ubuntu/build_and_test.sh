@@ -1,3 +1,4 @@
+#!/bin/bash
 #
 # Copyright 2020 Google LLC
 #
@@ -14,7 +15,7 @@
 # limitations under the License.
 #
 
-#!/bin/bash
+[ -z "${BASH_VERSION:-}" ] && exec /bin/bash "$0" "$@"
 set -e
 
 function emulator::copy_logs() {
@@ -51,8 +52,20 @@ function emulator::build_and_test() {
     exit $exit_code
   fi
 
-# Run tests without cache
-  bazel test -c opt -- ... -third_party/spanner_pg/src/...
+# Run tests without caching test results
+  if [[ -f /var/cache/proxy.crt ]]; then
+    gcloud config set --installation core/custom_ca_certs_file /var/cache/proxy.crt
+  fi
+  if [[ -z "${REMOTE_CACHE}" ]]; then
+    bazel test -c opt --test_output=errors -- ... -third_party/spanner_pg/src/...
+  else
+    bazel test -c opt \
+    --remote_cache=${REMOTE_CACHE} \
+    --google_default_credentials \
+    --nocache_test_results \
+    --test_output=errors \
+    -- ... -third_party/spanner_pg/src/...
+  fi
   exit_code=$?
   set -e
   if [[ $exit_code != 0 ]]; then

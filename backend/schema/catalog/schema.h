@@ -125,6 +125,10 @@ class Schema {
   // Dumps the index to ddl::CreateIndex.
   void DumpIndex(const Index* index, ddl::CreateIndex& create_index) const;
 
+  // Dumps the vector index to ddl::CreateVectorIndex.
+  void DumpVectorIndex(const Index* index,
+                       ddl::CreateVectorIndex& create_vector_index) const;
+
   // Finds all indexes with the given name.
   std::vector<const Index*> FindIndexesUnderName(
       const std::string& index_name) const;

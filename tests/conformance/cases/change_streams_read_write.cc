@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -506,6 +507,64 @@ TEST_F(ChangeStreamTest,
                            values { string_value: "{\"Name\":\"name1\"}" }
                          }
                        })pb"));
+}
+
+// Resetting options to NULL takes effect for the data change records written
+// afterwards: StreamUsers goes back to OLD_AND_NEW_VALUES and stops excluding
+// updates.
+TEST_F(ChangeStreamTest, SetOptionsNullResetsOptionsForNewDataChangeRecords) {
+  GOOGLESQL_EXPECT_OK(UpdateSchema({
+      R"(
+          ALTER CHANGE STREAM StreamUsers SET OPTIONS ( value_capture_type = 'NEW_ROW', exclude_update = true )
+        )",
+  }));
+  auto mutation_builder_insert =
+      InsertMutationBuilder("Users", {"UserId", "Name"});
+  mutation_builder_insert.AddRow(ValueRow{1, "name1"});
+  GOOGLESQL_EXPECT_OK(Commit({mutation_builder_insert.Build()}));
+
+  // While updates are excluded, an update produces no record.
+  auto excluded_update = UpdateMutationBuilder("Users", {"UserId", "Name"});
+  excluded_update.AddRow(ValueRow{1, "name1Excluded"});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto excluded_commit_result,
+                       Commit({excluded_update.Build()}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto excluded_records,
+      GetDataRecordsFromStartToNow(
+          excluded_commit_result.commit_timestamp.get<absl::Time>().value(),
+          "StreamUsers"));
+  EXPECT_EQ(excluded_records.size(), 0);
+
+  GOOGLESQL_EXPECT_OK(UpdateSchema({
+      R"(
+          ALTER CHANGE STREAM StreamUsers SET OPTIONS ( value_capture_type = NULL, exclude_update = NULL )
+        )",
+  }));
+  auto mutation_builder_update =
+      UpdateMutationBuilder("Users", {"UserId", "Name"});
+  mutation_builder_update.AddRow(ValueRow{1, "name1Update"});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto commit_result,
+                       Commit({mutation_builder_update.Build()}));
+  Timestamp commit_timestamp = commit_result.commit_timestamp;
+  absl::Time query_start_time = commit_timestamp.get<absl::Time>().value();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto data_change_records,
+      GetDataRecordsFromStartToNow(query_start_time, "StreamUsers"));
+  ASSERT_EQ(data_change_records.size(), 1);
+  DataChangeRecord record = data_change_records[0];
+  EXPECT_EQ(record.table_name.string_value(), "Users");
+  EXPECT_EQ(record.mod_type.string_value(), "UPDATE");
+  EXPECT_EQ(record.value_capture_type.string_value(), "OLD_AND_NEW_VALUES");
+  EXPECT_THAT(
+      record.mods,
+      test::EqualsProto(
+          R"pb(values {
+                 list_value {
+                   values { string_value: "{\"UserId\":\"1\"}" }
+                   values { string_value: "{\"Name\":\"name1Update\"}" }
+                   values { string_value: "{\"Name\":\"name1Excluded\"}" }
+                 }
+               })pb"));
 }
 
 TEST_F(ChangeStreamTest, SingleUpdateVerifyDataChangeRecordContentNewRow) {
@@ -5010,6 +5069,74 @@ TEST_F(ChangeStreamTest, DataChangeRecordsBeforeAndAfterDropColumn) {
                   }
                 }
               )pb"));
+}
+
+TEST_F(ChangeStreamTest, NonFiniteFloats) {
+  GOOGLESQL_ASSERT_OK(UpdateSchema({
+      R"(
+        CREATE TABLE FloatTable (
+          Id INT64 NOT NULL,
+          Float32Val FLOAT32,
+          Float64Val FLOAT64,
+          Float32Arr ARRAY<FLOAT32>,
+          Float64Arr ARRAY<FLOAT64>,
+        ) PRIMARY KEY (Id)
+      )",
+      R"(
+        CREATE CHANGE STREAM StreamFloatTable FOR FloatTable OPTIONS (
+          value_capture_type = 'NEW_VALUES'
+        )
+      )",
+  }));
+
+  const float kFloatInf = std::numeric_limits<float>::infinity();
+  const float kFloatNegInf = -std::numeric_limits<float>::infinity();
+  const float kFloatNaN = std::numeric_limits<float>::quiet_NaN();
+  const double kDoubleInf = std::numeric_limits<double>::infinity();
+  const double kDoubleNegInf = -std::numeric_limits<double>::infinity();
+  const double kDoubleNaN = std::numeric_limits<double>::quiet_NaN();
+
+  auto insert_builder = InsertMutationBuilder(
+      "FloatTable",
+      {"Id", "Float32Val", "Float64Val", "Float32Arr", "Float64Arr"});
+  insert_builder.EmplaceRow(
+      int64_t{1}, kFloatInf, kDoubleNegInf,
+      Array<float>{kFloatInf, kFloatNegInf, kFloatNaN},
+      Array<double>{kDoubleInf, kDoubleNegInf, kDoubleNaN});
+  insert_builder.EmplaceRow(
+      int64_t{2}, kFloatNaN, kDoubleNaN,
+      Array<float>{kFloatNaN, kFloatInf, kFloatNegInf},
+      Array<double>{kDoubleNaN, kDoubleInf, kDoubleNegInf});
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto commit_result, Commit({insert_builder.Build()}));
+  absl::Time query_start_time =
+      commit_result.commit_timestamp.get<absl::Time>().value();
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      auto data_change_records,
+      GetDataRecordsFromStartToNow(query_start_time, "StreamFloatTable"));
+  ASSERT_EQ(data_change_records.size(), 1);
+  EXPECT_THAT(
+      data_change_records[0].mods, test::EqualsProto(R"pb(
+        values {
+          list_value {
+            values { string_value: "{\"Id\":\"1\"}" }
+            values {
+              string_value: "{\"Float32Arr\":[\"Infinity\",\"-Infinity\",\"NaN\"],\"Float32Val\":\"Infinity\",\"Float64Arr\":[\"Infinity\",\"-Infinity\",\"NaN\"],\"Float64Val\":\"-Infinity\"}"
+            }
+            values { string_value: "{}" }
+          }
+        }
+        values {
+          list_value {
+            values { string_value: "{\"Id\":\"2\"}" }
+            values {
+              string_value: "{\"Float32Arr\":[\"NaN\",\"Infinity\",\"-Infinity\"],\"Float32Val\":\"NaN\",\"Float64Arr\":[\"NaN\",\"Infinity\",\"-Infinity\"],\"Float64Val\":\"NaN\"}"
+            }
+            values { string_value: "{}" }
+          }
+        }
+      )pb"));
 }
 
 }  // namespace

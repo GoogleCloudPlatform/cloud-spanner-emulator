@@ -54,7 +54,10 @@ cc_library(
         "tableamapi.c",
         "toast_helper.c",
     ],
-    copts = ["-D_GNU_SOURCE"],
+    copts = [
+        "-D_GNU_SOURCE",
+        "-fexceptions",
+    ],
     deps = [
         "//third_party/spanner_pg/src/include",
     ],

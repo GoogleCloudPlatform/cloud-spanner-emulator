@@ -256,24 +256,6 @@ TEST_F(SpangresSystemCatalogTest, GetTypes) {
   EXPECT_THAT(types, UnorderedPointwise(TypeEquals(), expected_types));
 }
 
-  // Disabling in the emulator as jsonb_array_elements is not yet supported.
-  TEST_F(SpangresSystemCatalogTest, DISABLED_GetTableValuedFunctions) {
-  SpangresSystemCatalog::ResetEngineSystemCatalog();
-  const EngineSystemCatalog* catalog = GetSpangresTestSystemCatalog();
-  absl::flat_hash_map<Oid, const googlesql::TableValuedFunction*> tvfs;
-  GOOGLESQL_ASSERT_OK(catalog->GetTableValuedFunctions(&tvfs));
-
-  std::vector<Oid> tvf_oids;
-  std::vector<std::string> tvf_names;
-  for (const auto& [oid, tvf] : tvfs) {
-    tvf_oids.push_back(oid);
-    tvf_names.push_back(tvf->Name());
-  }
-  EXPECT_GE(tvfs.size(), 1);
-  EXPECT_THAT(tvf_oids, testing::Contains(F_JSONB_ARRAY_ELEMENTS));
-  EXPECT_THAT(tvf_names, testing::Contains("jsonb_array_elements"));
-}
-
   // Disabling in the emulator as cancel_query is not yet supported.
   TEST_F(SpangresSystemCatalogTest, DISABLED_GetProcedures) {
   EngineSystemCatalog* catalog = GetSpangresTestSystemCatalog();
@@ -285,6 +267,7 @@ TEST_F(SpangresSystemCatalogTest, GetTypes) {
   }
   EXPECT_GE(procedures.size(), 1);
   EXPECT_THAT(procedure_names, Contains("cancel_query"));
+  EXPECT_THAT(procedure_names, Contains("force_retry_queue"));
 }
 
   // Disabling in the emulator as cancel_query is not yet supported.
@@ -306,6 +289,26 @@ TEST_F(SpangresSystemCatalogTest, GetTypes) {
                   procedure_oid, /*input_types=*/{}, GetLanguageOptions()),
               StatusIs(absl::StatusCode::kUnimplemented,
                        HasSubstr("spanner.cancel_query")));
+}
+
+  // Disabling in the emulator as force_retry_queue is not yet supported.
+  TEST_F(SpangresSystemCatalogTest,
+         DISABLED_GetForceRetryQueueProcedureAndSignature) {
+  EngineSystemCatalog* catalog = GetSpangresTestSystemCatalog();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Oid procedure_oid,
+                       PgBootstrapCatalog::Default()->GetProcOid(
+                           "spanner", "force_retry_queue", {TEXTOID}));
+  std::vector<googlesql::InputArgumentType> input_types;
+  input_types.push_back(googlesql::InputArgumentType(gsql_string));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(ProcedureAndSignature procedure,
+                       catalog->GetProcedureAndSignature(
+                           procedure_oid, input_types, GetLanguageOptions()));
+  EXPECT_EQ(procedure.procedure()->FullName(), "force_retry_queue");
+
+  EXPECT_THAT(catalog->GetProcedureAndSignature(
+                  procedure_oid, /*input_types=*/{}, GetLanguageOptions()),
+              StatusIs(absl::StatusCode::kUnimplemented,
+                       HasSubstr("spanner.force_retry_queue")));
 }
 
 TEST_F(SpangresSystemCatalogTest, GetPgNumericCastFunction) {
@@ -749,6 +752,49 @@ static void AssertPGFunctionIsRegistered(
                                gsql_argument_types);
 }
 
+TEST_F(SpangresSystemCatalogTest, ApproxDistanceFunctionsEnabled) {
+  const googlesql::Type* gsql_pg_jsonb = types::PgJsonbMapping()->mapped_type();
+  AssertPGFunctionIsRegistered("spanner", "approx_cosine_distance",
+                               "pg.approx_cosine_distance",
+                               {FLOAT4ARRAYOID, FLOAT4ARRAYOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_float_array),
+                                googlesql::InputArgumentType(gsql_float_array),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+  AssertPGFunctionIsRegistered("spanner", "approx_cosine_distance",
+                               "pg.approx_cosine_distance",
+                               {FLOAT8ARRAYOID, FLOAT8ARRAYOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_double_array),
+                                googlesql::InputArgumentType(gsql_double_array),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+
+  AssertPGFunctionIsRegistered("spanner", "approx_euclidean_distance",
+                               "pg.approx_euclidean_distance",
+                               {FLOAT4ARRAYOID, FLOAT4ARRAYOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_float_array),
+                                googlesql::InputArgumentType(gsql_float_array),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+  AssertPGFunctionIsRegistered("spanner", "approx_euclidean_distance",
+                               "pg.approx_euclidean_distance",
+                               {FLOAT8ARRAYOID, FLOAT8ARRAYOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_double_array),
+                                googlesql::InputArgumentType(gsql_double_array),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+
+  AssertPGFunctionIsRegistered("spanner", "approx_dot_product",
+                               "pg.approx_dot_product",
+                               {FLOAT4ARRAYOID, FLOAT4ARRAYOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_float_array),
+                                googlesql::InputArgumentType(gsql_float_array),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+  AssertPGFunctionIsRegistered("spanner", "approx_dot_product",
+                               "pg.approx_dot_product",
+                               {FLOAT8ARRAYOID, FLOAT8ARRAYOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_double_array),
+                                googlesql::InputArgumentType(gsql_double_array),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+}
+
+
 TEST_F(SpangresSystemCatalogTest, ScalarFunctionsEnabled) {
   const googlesql::Type* gsql_pg_numeric =
       types::PgNumericMapping()->mapped_type();
@@ -864,6 +910,10 @@ TEST_F(SpangresSystemCatalogTest, ScalarFunctionsEnabled) {
       "arraycontained", "pg.array_contained", {ANYARRAYOID, ANYARRAYOID},
       {googlesql::InputArgumentType(gsql_pg_numeric_array),
        googlesql::InputArgumentType(gsql_pg_numeric_array)});
+  AssertPGFunctionIsRegistered(
+      "arraycontained", "pg.array_contained", {ANYARRAYOID, ANYARRAYOID},
+      {googlesql::InputArgumentType(gsql_pg_jsonb_array),
+       googlesql::InputArgumentType(gsql_pg_jsonb_array)});
   AssertPGFunctionIsRegistered("arraycontained", "pg.array_contained",
                                {ANYARRAYOID, ANYARRAYOID},
                                {googlesql::InputArgumentType(gsql_uuid_array),
@@ -896,6 +946,10 @@ TEST_F(SpangresSystemCatalogTest, ScalarFunctionsEnabled) {
       "arraycontains", "pg.array_contains", {ANYARRAYOID, ANYARRAYOID},
       {googlesql::InputArgumentType(gsql_pg_numeric_array),
        googlesql::InputArgumentType(gsql_pg_numeric_array)});
+  AssertPGFunctionIsRegistered(
+      "arraycontains", "pg.array_contains", {ANYARRAYOID, ANYARRAYOID},
+      {googlesql::InputArgumentType(gsql_pg_jsonb_array),
+       googlesql::InputArgumentType(gsql_pg_jsonb_array)});
   AssertPGFunctionIsRegistered("arraycontains", "pg.array_contains",
                                {ANYARRAYOID, ANYARRAYOID},
                                {googlesql::InputArgumentType(gsql_uuid_array),
@@ -928,6 +982,10 @@ TEST_F(SpangresSystemCatalogTest, ScalarFunctionsEnabled) {
       "arrayoverlap", "pg.array_overlap", {ANYARRAYOID, ANYARRAYOID},
       {googlesql::InputArgumentType(gsql_pg_numeric_array),
        googlesql::InputArgumentType(gsql_pg_numeric_array)});
+  AssertPGFunctionIsRegistered(
+      "arrayoverlap", "pg.array_overlap", {ANYARRAYOID, ANYARRAYOID},
+      {googlesql::InputArgumentType(gsql_pg_jsonb_array),
+       googlesql::InputArgumentType(gsql_pg_jsonb_array)});
   AssertPGFunctionIsRegistered("arrayoverlap", "pg.array_overlap",
                                {ANYARRAYOID, ANYARRAYOID},
                                {googlesql::InputArgumentType(gsql_uuid_array),
@@ -1113,6 +1171,48 @@ TEST_F(SpangresSystemCatalogTest, UuidFunctions) {
                                {googlesql::InputArgumentType(gsql_uuid),
                                 googlesql::InputArgumentType(gsql_uuid)});
   AssertPGFunctionIsRegistered("gen_random_uuid", "new_uuid", {}, {});
+}
+
+TEST_F(SpangresSystemCatalogTest, JsonbComparisonFunctions) {
+  const googlesql::Type* gsql_pg_jsonb = types::PgJsonbMapping()->mapped_type();
+  AssertPGFunctionIsRegistered("jsonb_eq", "$equal", {JSONBOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_pg_jsonb),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+  AssertPGFunctionIsRegistered("jsonb_ne", "$not_equal", {JSONBOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_pg_jsonb),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+  AssertPGFunctionIsRegistered("jsonb_lt", "$less", {JSONBOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_pg_jsonb),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+  AssertPGFunctionIsRegistered("jsonb_le", "$less_or_equal",
+                               {JSONBOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_pg_jsonb),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+  AssertPGFunctionIsRegistered("jsonb_gt", "$greater", {JSONBOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_pg_jsonb),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+  AssertPGFunctionIsRegistered("jsonb_ge", "$greater_or_equal",
+                               {JSONBOID, JSONBOID},
+                               {googlesql::InputArgumentType(gsql_pg_jsonb),
+                                googlesql::InputArgumentType(gsql_pg_jsonb)});
+
+  EngineSystemCatalog* catalog = GetSpangresTestSystemCatalog();
+  std::vector<googlesql::InputArgumentType> input_argument_types{
+      googlesql::InputArgumentType(gsql_pg_jsonb),
+      googlesql::InputArgumentType(gsql_pg_jsonb)};
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(FunctionAndSignature least_function,
+                       catalog->GetFunctionAndSignature(
+                           PostgresExprIdentifier::MinMaxExpr(IS_LEAST),
+                           input_argument_types, GetLanguageOptions()));
+  EXPECT_EQ(least_function.function()->FullName(/*include_group=*/false),
+            "pg.least");
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(FunctionAndSignature greatest_function,
+                       catalog->GetFunctionAndSignature(
+                           PostgresExprIdentifier::MinMaxExpr(IS_GREATEST),
+                           input_argument_types, GetLanguageOptions()));
+  EXPECT_EQ(greatest_function.function()->FullName(/*include_group=*/false),
+            "pg.greatest");
 }
 
 }  // namespace

@@ -59,6 +59,8 @@ class ForeignKeyActionEffector : public Effector {
       const ActionContext* ctx, const Key& referenced_key) const;
   absl::Status ProcessDeleteForNonPKReferencingKey(
       const ActionContext* ctx, const Key& referenced_key) const;
+  absl::Status ApplyReferentialAction(const ActionContext* ctx,
+                                      const Key& referencing_key) const;
 
   const ForeignKey* foreign_key_;
   const ForeignKey::Action on_delete_action_;

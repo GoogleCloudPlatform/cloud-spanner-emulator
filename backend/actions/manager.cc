@@ -179,7 +179,8 @@ void ActionRegistry::BuildActionRegistry() {
       table_verifiers_[foreign_key->referenced_data_table()].emplace_back(
           std::make_unique<ForeignKeyReferencedVerifier>(foreign_key));
 
-      if (foreign_key->on_delete_action() == ForeignKey::Action::kCascade) {
+      if (foreign_key->on_delete_action() == ForeignKey::Action::kCascade ||
+          foreign_key->on_delete_action() == ForeignKey::Action::kSetNull) {
         table_effectors_[table].emplace_back(
             std::make_unique<ForeignKeyActionEffector>(foreign_key));
       }

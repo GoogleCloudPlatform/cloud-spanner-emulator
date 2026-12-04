@@ -42,6 +42,7 @@
 #include "absl/base/optimization.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/cord.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/string_view.h"
@@ -87,7 +88,7 @@ absl::StatusOr<bool> GetBoolFromPgJsonb(const absl::Cord& jsonb) {
 absl::StatusOr<int64_t> GetInt64FromPgJsonb(const absl::Cord& jsonb) {
   GOOGLESQL_RET_CHECK_GT(jsonb.size(), 0);
   const char first_char = jsonb[0];
-  if (!std::isdigit(first_char) && first_char != '-') {
+  if (!absl::ascii_isdigit(first_char) && first_char != '-') {
     return GetPgJsonbCastErrorMessage(first_char, "bigint");
   }
   // We only need first 22 characters (2(-,.) + 19(integer digits for max/min
@@ -103,7 +104,7 @@ absl::StatusOr<int64_t> GetInt64FromPgJsonb(const absl::Cord& jsonb) {
   int whole_part_size = number_size;
   const auto it =
       std::find(buffer.cbegin(), buffer.cbegin() + number_size, '.');
-  if (it != buffer.cend()) {
+  if (it != buffer.cbegin() + number_size) {
     whole_part_size = std::distance(buffer.cbegin(), it);
   }
   absl::string_view whole_part(buffer.data(), whole_part_size);
@@ -112,9 +113,10 @@ absl::StatusOr<int64_t> GetInt64FromPgJsonb(const absl::Cord& jsonb) {
     return absl::OutOfRangeError(absl::StrCat("bigint out of range"));
   }
   if (whole_part_size == number_size) return result;
+  GOOGLESQL_RET_CHECK_LT(whole_part_size + 1, number_size);
 
   const char fractional_part = buffer[whole_part_size + 1];
-  GOOGLESQL_RET_CHECK(std::isdigit(fractional_part));
+  GOOGLESQL_RET_CHECK(absl::ascii_isdigit(fractional_part));
   // If the first digit after decimal is greater than 4 then we round the
   // integer part down if it is a negative number else round the integer part
   // up.
@@ -173,7 +175,8 @@ absl::StatusOr<T> GetFloatingPointFromPgJsonb(const absl::Cord& jsonb) {
 
   // Check that value is actually a number.
   const char first_char = jsonb[0];
-  if (ABSL_PREDICT_FALSE(!std::isdigit(first_char) && first_char != '-')) {
+  if (ABSL_PREDICT_FALSE(!absl::ascii_isdigit(first_char) &&
+                         first_char != '-')) {
     return GetPgJsonbCastErrorMessage(
         first_char, std::is_same_v<T, double> ? "double precision" : "real");
   }
@@ -252,7 +255,7 @@ absl::StatusOr<googlesql::Value> PgJsonbToPgNumericConversion(
   GOOGLESQL_ASSIGN_OR_RETURN(absl::Cord jsonb, GetPgJsonbNormalizedValue(args[0]));
   GOOGLESQL_RET_CHECK_GT(jsonb.size(), 0);
   const char first_char = jsonb[0];
-  if (!std::isdigit(first_char) && first_char != '-') {
+  if (!absl::ascii_isdigit(first_char) && first_char != '-') {
     return GetPgJsonbCastErrorMessage(first_char, "numeric");
   }
   return CreatePgNumericValue(std::string(jsonb));

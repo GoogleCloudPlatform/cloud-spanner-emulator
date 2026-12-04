@@ -66,13 +66,69 @@ TEST_F(PgJsonbTypeTest, GetExtendedType) {
   EXPECT_TRUE(pg_type->Equals(GetPgJsonbType()));
   EXPECT_TRUE(pg_type->Equivalent(GetPgJsonbType()));
 
-  EXPECT_FALSE(pg_type->SupportsEquality());
-  EXPECT_FALSE(pg_type->SupportsEquality(googlesql::LanguageOptions{}));
-  EXPECT_FALSE(pg_type->SupportsGrouping(googlesql::LanguageOptions{}));
-  EXPECT_FALSE(pg_type->SupportsPartitioning(googlesql::LanguageOptions{}));
-  EXPECT_FALSE(pg_type->SupportsOrdering());
-  EXPECT_FALSE(pg_type->SupportsOrdering(googlesql::LanguageOptions{},
-                                         /*type_description=*/nullptr));
+  EXPECT_TRUE(pg_type->SupportsEquality());
+  EXPECT_TRUE(pg_type->SupportsEquality(googlesql::LanguageOptions{}));
+  EXPECT_TRUE(pg_type->SupportsGrouping(googlesql::LanguageOptions{}));
+  EXPECT_TRUE(pg_type->SupportsPartitioning(googlesql::LanguageOptions{}));
+  EXPECT_TRUE(pg_type->SupportsOrdering());
+  EXPECT_TRUE(pg_type->SupportsOrdering(googlesql::LanguageOptions{},
+                                        /*type_description=*/nullptr));
+}
+
+void ExpectLessThan(absl::string_view json1, absl::string_view json2) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value v1, CreatePgJsonbValue(json1));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value v2, CreatePgJsonbValue(json2));
+  EXPECT_TRUE(v1.LessThan(v2));
+  EXPECT_FALSE(v2.LessThan(v1));
+}
+
+void ExpectEquals(absl::string_view json1, absl::string_view json2) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value v1, CreatePgJsonbValue(json1));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value v2, CreatePgJsonbValue(json2));
+  EXPECT_TRUE(v1.Equals(v2));
+  EXPECT_EQ(v1.HashCode(), v2.HashCode());
+}
+
+void ExpectNotEquals(absl::string_view json1, absl::string_view json2) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value v1, CreatePgJsonbValue(json1));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value v2, CreatePgJsonbValue(json2));
+  EXPECT_FALSE(v1.Equals(v2));
+}
+
+TEST_F(PgJsonbTypeTest, Ordering) {
+  ExpectLessThan(R"(1)", R"(2.0)");
+
+  // Within same type.
+  ExpectLessThan(R"("a")", R"("b")");
+  ExpectLessThan(R"(false)", R"(true)");
+  ExpectLessThan(R"([1, 2])", R"([1, 3])");
+  ExpectLessThan(R"([1])", R"([1, 3])");
+  ExpectLessThan(R"({"a": 1})", R"({"a": 2})");
+  ExpectLessThan(R"({"a": 1})", R"({"b": 1})");
+  ExpectLessThan(R"({"a": 1})", R"({"a": 1, "b": 1})");
+
+  // Different types: Object > Array > Boolean > Number > String > Null > []
+  ExpectLessThan(R"([])", R"(null)");
+  ExpectLessThan(R"(null)", R"("a")");
+  ExpectLessThan(R"("a")", R"(1)");
+  ExpectLessThan(R"(1)", R"(false)");
+  ExpectLessThan(R"(true)", R"([1])");
+  ExpectLessThan(R"([1])", R"({"a": 1})");
+}
+
+TEST_F(PgJsonbTypeTest, EqualityAndHash) {
+  ExpectEquals(R"(1)", R"(1.0)");
+  ExpectEquals(R"({"a":1, "b":2})", R"({"b":2, "a":1})");
+  ExpectEquals(R"([1, 2.0])", R"([1.00, 2])");
+  ExpectEquals(R"(null)", R"(null)");
+  ExpectEquals(R"({})", R"({})");
+  ExpectEquals(R"([])", R"([])");
+  ExpectEquals(R"(true)", R"(true)");
+
+  ExpectNotEquals(R"("1")", R"("1.0")");
+  ExpectNotEquals(R"([1, 2])", R"([2, 1])");
+  ExpectNotEquals(R"({"a":1})", R"({"a":2})");
+  ExpectNotEquals(R"(false)", R"(true)");
 }
 
 TEST_F(PgJsonbTypeTest, GetExtendedValue) {

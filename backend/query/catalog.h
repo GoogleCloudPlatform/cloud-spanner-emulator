@@ -57,6 +57,8 @@ namespace backend {
 class AiCatalog;
 class NetCatalog;
 class PGFunctionCatalog;
+class QueueQueryManager;
+struct QueueReceiveMetadata;
 
 // Implementation of googlesql::Catalog for the root catalog in the catalog
 // hierarchy. For more details, see code of googlesql::Catalog.
@@ -73,7 +75,9 @@ class Catalog : public googlesql::EnumerableCatalog {
       RowReader* reader = nullptr, QueryEvaluator* query_evaluator = nullptr,
       std::optional<std::string> change_stream_internal_lookup = std::nullopt,
       const absl::flat_hash_map<std::string, google::protobuf::Value>&
-          secure_context = {});
+          secure_context = {},
+      QueueQueryManager* queue_query_manager = nullptr,
+      QueueReceiveMetadata* queue_receive_metadata = nullptr);
 
   std::string FullName() const override {
     // The name of the root catalog is "".

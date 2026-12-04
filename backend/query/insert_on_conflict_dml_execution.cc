@@ -827,6 +827,7 @@ BuildUpdateDMLForExistingRows(
   for (const auto& update_item :
        insert_stmt->on_conflict_clause()->update_item_list()) {
     bool set_value_is_column_ref =
+        update_item->set_value() != nullptr &&
         update_item->set_value()->Is<ResolvedDMLValue>() &&
         update_item->set_value()
             ->GetAs<ResolvedDMLValue>()
@@ -1019,8 +1020,10 @@ absl::StatusOr<bool> CanTranslateToInsertOrUpdateMode(
   // Return TRUE only if update target columns are set to its column value from
   // the insert row.
   for (const auto& update_item : on_conflict_clause->update_item_list()) {
-    // Nested updates are disallowed.
-    GOOGLESQL_RET_CHECK(update_item->element_column() == nullptr);
+    // Subscript/nested updates cannot be translated to INSERT OR UPDATE mode.
+    if (update_item->element_column() != nullptr) {
+      return false;
+    }
     // Target may be a proto update.
     if (!update_item->target()->Is<ResolvedColumnRef>()) {
       return false;

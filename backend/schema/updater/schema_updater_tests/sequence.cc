@@ -395,7 +395,7 @@ TEST_P(SequenceSchemaUpdaterTest,
       )"}));
   }
   const Sequence* sequence = schema->FindSequence("myseq");
-  std::string sequence_id = sequence->id();
+  [[maybe_unused]] std::string sequence_id = sequence->id();
 
   // Create a sequence with the same name, but we use the IF NOT EXISTS clause
   // here, so the statement succeeds. But the new sequence should not overwrite

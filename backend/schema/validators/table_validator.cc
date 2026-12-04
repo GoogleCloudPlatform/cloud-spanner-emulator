@@ -36,6 +36,7 @@
 #include "backend/common/case.h"
 #include "backend/common/graph_dependency_helper.h"
 #include "backend/datamodel/types.h"
+#include "backend/schema/catalog/change_stream.h"
 #include "backend/schema/catalog/column.h"
 #include "backend/schema/catalog/foreign_key.h"
 #include "backend/schema/catalog/index.h"
@@ -526,14 +527,12 @@ absl::Status TableValidator::ValidateUpdate(const Table* table,
                           return out->append(child->Name());
                         }));
     }
-    if (!table->change_streams_explicitly_tracking_table().empty()) {
-      return error::DropTableWithDependentChangeStreams(
-          table->name_,
-          absl::StrJoin(table->change_streams().begin(),
-                        table->change_streams().end(), ",",
-                        [](std::string* out, const ChangeStream* child) {
-                          return out->append(child->Name());
-                        }));
+    std::vector<const ChangeStream*> explicit_change_streams =
+        table->change_streams_explicitly_tracking_table();
+    if (!explicit_change_streams.empty()) {
+      return error::DropTableWithChangeStream(
+          table->name_, explicit_change_streams.size(),
+          JoinChangeStreamNames(explicit_change_streams));
     }
     context->global_names()->RemoveName(table->Name());
     if (!table->synonym().empty()) {

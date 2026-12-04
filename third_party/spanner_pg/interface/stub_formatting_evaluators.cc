@@ -30,8 +30,10 @@
 //------------------------------------------------------------------------------
 
 #include <string>
+
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/cord.h"
 #include "absl/strings/string_view.h"
 #include "third_party/spanner_pg/interface/formatting_evaluators.h"
 
@@ -62,6 +64,10 @@ absl::StatusOr<std::string> NumericToChar(
 absl::StatusOr<std::unique_ptr<std::string>> NumericToNumber(
     absl::string_view value, absl::string_view number_format) {
   return absl::UnimplementedError("invoked stub NumericToNumber");
+}
+
+absl::StatusOr<absl::Cord> QuoteIdent(absl::string_view ident) {
+  return absl::UnimplementedError("invoked stub QuoteIdent");
 }
 
 }  // namespace postgres_translator::function_evaluators

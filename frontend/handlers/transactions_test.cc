@@ -26,10 +26,12 @@
 #include "tests/common/proto_matchers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/time.h"
 #include "backend/transaction/options.h"
 #include "common/errors.h"
 #include "frontend/common/uris.h"
 #include "frontend/converters/mutations.h"
+#include "frontend/converters/time.h"
 #include "frontend/entities/database.h"
 #include "frontend/entities/session.h"
 #include "frontend/server/environment.h"
@@ -396,6 +398,121 @@ TEST_P(TransactionApiTest,
       GetSessionUri(GetSessionType() == SessionType::kMultiplexedSession));
 
   GOOGLESQL_EXPECT_OK(BeginTransaction(begin_request, &transaction_response));
+}
+
+TEST_P(TransactionApiTest,
+       RWTransactionWithDBDefaultIsolationLevelRepeatableRead) {
+  GOOGLESQL_ASSERT_OK(UpdateDatabaseDdl(test_database_uri_,
+                              {"ALTER DATABASE `test-database` SET OPTIONS "
+                               "(default_transaction_isolation = "
+                               "'repeatable read')"}));
+  spanner_api::BeginTransactionRequest begin_request = PARSE_TEXT_PROTO(R"pb(
+    options { read_write {} }
+  )pb");
+  begin_request.set_session(
+      GetSessionUri(GetSessionType() == SessionType::kMultiplexedSession));
+
+  spanner_api::Transaction transaction_response;
+  GOOGLESQL_EXPECT_OK(BeginTransaction(begin_request, &transaction_response));
+
+  spanner_api::CommitRequest commit_request;
+  commit_request.set_transaction_id(transaction_response.id());
+  commit_request.set_session(
+      GetSessionUri(GetSessionType() == SessionType::kMultiplexedSession));
+  if (GetSessionType() == SessionType::kMultiplexedSession) {
+    commit_request.mutable_precommit_token();
+  }
+
+  spanner_api::CommitResponse commit_response;
+  GOOGLESQL_EXPECT_OK(Commit(commit_request, &commit_response));
+  ASSERT_TRUE(commit_response.has_snapshot_timestamp());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(absl::Time commit_timestamp,
+                       TimestampFromProto(commit_response.commit_timestamp()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      absl::Time snapshot_timestamp,
+      TimestampFromProto(commit_response.snapshot_timestamp()));
+  EXPECT_GT(commit_timestamp, snapshot_timestamp);
+  GOOGLESQL_ASSERT_OK(UpdateDatabaseDdl(test_database_uri_,
+                              {"ALTER DATABASE `test-database` SET OPTIONS "
+                               "(default_transaction_isolation = null)"}));
+}
+
+TEST_P(TransactionApiTest,
+       RWTransactionExplicitSerializableOverridesDBDefaultRepeatableRead) {
+  GOOGLESQL_ASSERT_OK(UpdateDatabaseDdl(test_database_uri_,
+                              {"ALTER DATABASE `test-database` SET OPTIONS "
+                               "(default_transaction_isolation = "
+                               "'repeatable read')"}));
+  spanner_api::BeginTransactionRequest begin_request = PARSE_TEXT_PROTO(R"pb(
+    options {
+      read_write {}
+      isolation_level: SERIALIZABLE
+    }
+  )pb");
+  begin_request.set_session(
+      GetSessionUri(GetSessionType() == SessionType::kMultiplexedSession));
+
+  spanner_api::Transaction transaction_response;
+  GOOGLESQL_EXPECT_OK(BeginTransaction(begin_request, &transaction_response));
+
+  spanner_api::CommitRequest commit_request;
+  commit_request.set_transaction_id(transaction_response.id());
+  commit_request.set_session(
+      GetSessionUri(GetSessionType() == SessionType::kMultiplexedSession));
+  if (GetSessionType() == SessionType::kMultiplexedSession) {
+    commit_request.mutable_precommit_token();
+  }
+
+  spanner_api::CommitResponse commit_response;
+  GOOGLESQL_EXPECT_OK(Commit(commit_request, &commit_response));
+  EXPECT_FALSE(commit_response.has_snapshot_timestamp());
+  GOOGLESQL_ASSERT_OK(UpdateDatabaseDdl(test_database_uri_,
+                              {"ALTER DATABASE `test-database` SET OPTIONS "
+                               "(default_transaction_isolation = null)"}));
+}
+
+TEST_P(TransactionApiTest,
+       SingleUseRWTransactionWithDBDefaultIsolationLevelRepeatableRead) {
+  GOOGLESQL_ASSERT_OK(UpdateDatabaseDdl(test_database_uri_,
+                              {"ALTER DATABASE `test-database` SET OPTIONS "
+                               "(default_transaction_isolation = "
+                               "'repeatable read')"}));
+
+  // Unspecified isolation level inherits database default REPEATABLE_READ.
+  spanner_api::CommitRequest commit_request = PARSE_TEXT_PROTO(R"pb(
+    single_use_transaction { read_write {} }
+  )pb");
+  commit_request.set_session(
+      GetSessionUri(GetSessionType() == SessionType::kMultiplexedSession));
+
+  spanner_api::CommitResponse commit_response;
+  GOOGLESQL_EXPECT_OK(Commit(commit_request, &commit_response));
+  ASSERT_TRUE(commit_response.has_snapshot_timestamp());
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(absl::Time commit_timestamp,
+                       TimestampFromProto(commit_response.commit_timestamp()));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      absl::Time snapshot_timestamp,
+      TimestampFromProto(commit_response.snapshot_timestamp()));
+  EXPECT_GT(commit_timestamp, snapshot_timestamp);
+
+  // Explicit SERIALIZABLE overrides database default REPEATABLE_READ.
+  spanner_api::CommitRequest serializable_commit_request =
+      PARSE_TEXT_PROTO(R"pb(
+        single_use_transaction {
+          read_write {}
+          isolation_level: SERIALIZABLE
+        }
+      )pb");
+  serializable_commit_request.set_session(
+      GetSessionUri(GetSessionType() == SessionType::kMultiplexedSession));
+
+  spanner_api::CommitResponse serializable_commit_response;
+  GOOGLESQL_EXPECT_OK(Commit(serializable_commit_request, &serializable_commit_response));
+  EXPECT_FALSE(serializable_commit_response.has_snapshot_timestamp());
+
+  GOOGLESQL_ASSERT_OK(UpdateDatabaseDdl(test_database_uri_,
+                              {"ALTER DATABASE `test-database` SET OPTIONS "
+                               "(default_transaction_isolation = null)"}));
 }
 
 TEST_P(TransactionApiTest, CanCreateReadOnlyTransactionWithAllIsolationLevels) {

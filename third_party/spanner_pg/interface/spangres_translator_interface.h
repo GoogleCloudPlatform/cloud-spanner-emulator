@@ -124,7 +124,9 @@ class TranslatorCommonParams {
     return std::move(engine_builtin_function_catalog_);
   }
 
-  // The TypeFactory for interning complex types. Optional.
+  // The TypeFactory for interning complex types and owning AnnotationMaps.
+  // Required: caller-owned and must outlive the googlesql::AnalyzerOutput
+  // produced by the translator using these parameters.
   googlesql::TypeFactory* type_factory() const { return type_factory_; }
 
   // If set to a callable target, the PostgreSQL analyzed Query object will be
@@ -234,7 +236,9 @@ class TranslateParsedQueryParams {
     return common_params_.TransferEngineBuiltinFunctionCatalog();
   }
 
-  // The TypeFactory for interning complex types. Optional.
+  // The TypeFactory for interning complex types and owning AnnotationMaps.
+  // Required: caller-owned and must outlive the googlesql::AnalyzerOutput
+  // produced by the translator using these parameters.
   googlesql::TypeFactory* type_factory() const {
     return common_params_.type_factory();
   }
@@ -340,7 +344,9 @@ class TranslateParsedQueryParamsBuilder {
     return *this;
   }
 
-  // The TypeFactory for interning complex types. Caller-owned and optional.
+  // The TypeFactory for interning complex types and owning AnnotationMaps.
+  // Required: caller-owned and must outlive the googlesql::AnalyzerOutput
+  // produced by the translator using these parameters.
   TranslateParsedQueryParamsBuilder& SetTypeFactory(
       googlesql::TypeFactory* type_factory) {
     params_.common_params_.type_factory_ = type_factory;
@@ -423,7 +429,9 @@ class TranslateQueryParams {
   // Required.
   absl::StatusOr<ParserInterface*> parser() const;
 
-  // The TypeFactory for interning complex types. Optional.
+  // The TypeFactory for interning complex types and owning AnnotationMaps.
+  // Required: caller-owned and must outlive the googlesql::AnalyzerOutput
+  // produced by the translator using these parameters.
   googlesql::TypeFactory* type_factory() const {
     return common_params_.type_factory();
   }
@@ -525,7 +533,9 @@ class TranslateQueryParamsBuilder {
     return *this;
   }
 
-  // The TypeFactory for interning complex types. Caller-owned and optional.
+  // The TypeFactory for interning complex types and owning AnnotationMaps.
+  // Required: caller-owned and must outlive the googlesql::AnalyzerOutput
+  // produced by the translator using these parameters.
   TranslateQueryParamsBuilder& SetTypeFactory(
       googlesql::TypeFactory* type_factory) {
     params_.common_params_.type_factory_ = type_factory;

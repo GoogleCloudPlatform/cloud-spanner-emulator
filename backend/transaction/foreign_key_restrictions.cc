@@ -73,7 +73,8 @@ absl::Status ForeignKeyRestrictions::ValidateReferencedMods(
   if (!referenced_columns_by_referenced_table_.contains(table_name)) {
     const Table* table = schema->FindTable(table_name);
     for (auto fk : table->referencing_foreign_keys()) {
-      if (fk->on_delete_action() == ForeignKey::Action::kCascade) {
+      if (fk->on_delete_action() == ForeignKey::Action::kCascade ||
+          fk->on_delete_action() == ForeignKey::Action::kSetNull) {
         for (const auto& column : fk->referenced_columns()) {
           referenced_columns_by_referenced_table_[table_name].insert(column);
         }

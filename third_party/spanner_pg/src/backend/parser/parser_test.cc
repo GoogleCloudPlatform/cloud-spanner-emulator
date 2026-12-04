@@ -3,26 +3,33 @@
 #include "third_party/spanner_pg/src/spangres/parser.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
 #include "absl/strings/ascii.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
-#include "third_party/spanner_pg/shims/error_shim.h"
 #include "third_party/spanner_pg/postgres_includes/all.h"  // IWYU pragma: keep
+#include "third_party/spanner_pg/shims/error_shim.h"
 #include "third_party/spanner_pg/util/pg_list_iterators.h"
 #include "third_party/spanner_pg/util/valid_memory_context_fixture.h"
 #include "third_party/spanner_pg/src/include/nodes/parsenodes.h"
+#include "third_party/spanner_pg/src/include/nodes/pg_list.h"
+#include "third_party/spanner_pg/src/include/nodes/value.h"
 
 namespace postgres_translator {
 namespace {
 
 using ParserTest =
     ::postgres_translator::test::ValidMemoryContext;
+using ::testing::AllOf;
 using ::testing::MatchesRegex;
+using ::testing::Not;
 
 TEST_F(ParserTest, StatementHintGrammarParsesOneHint) {
   const char* test_string = "/*@ statement_hint = 1 */ select 1";
@@ -305,6 +312,37 @@ TEST_F(ParserTest, CreateFunctionInMultipleStmt) {
 
   test_string += " " + simple_query;
   VerifyCreateFunctionStmtText(routine_body, test_string, 1);
+}
+
+TEST_F(ParserTest, CreateFunctionStmtWithoutRoutineBodyHasNullBodyString) {
+  const std::string large_body(9000, 'x');
+  const std::vector<std::string> statements = {
+      "CREATE FUNCTION test() RETURNS INTEGER LANGUAGE sql AS 'SELECT 1'",
+      "CREATE FUNCTION test() RETURNS TABLE(x INTEGER) LANGUAGE sql "
+      "AS 'SELECT 1'",
+      "CREATE FUNCTION test(OUT x INTEGER) LANGUAGE sql AS 'SELECT 1'",
+      "CREATE PROCEDURE test() LANGUAGE sql AS 'SELECT 1'",
+      absl::StrCat(
+          "CREATE FUNCTION test() RETURNS INTEGER LANGUAGE REMOTE AS '",
+          large_body, "'"),
+      absl::StrCat("CREATE FUNCTION test() RETURNS TABLE(x INTEGER) "
+                   "LANGUAGE sql AS '",
+                   large_body, "'"),
+      absl::StrCat("CREATE FUNCTION test(OUT x INTEGER) LANGUAGE sql AS '",
+                   large_body, "'"),
+      absl::StrCat("CREATE PROCEDURE test() LANGUAGE sql AS '", large_body,
+                   "'"),
+  };
+
+  for (const std::string& input : statements) {
+    SpangresTokenLocations locations;
+    List* parse_tree =
+        raw_parser_spangres(input.c_str(), RAW_PARSE_DEFAULT, &locations);
+    ASSERT_EQ(list_length(parse_tree), 1);
+    RawStmt* raw_stmt = list_nth_node(RawStmt, parse_tree, 0);
+    CreateFunctionStmt* stmt = castNode(CreateFunctionStmt, raw_stmt->stmt);
+    EXPECT_EQ(stmt->routine_body_string, nullptr) << "Input: " << input;
+  }
 }
 
 void VerifyViewStmtText(absl::string_view expected, std::string& input,
@@ -674,6 +712,65 @@ TEST_F(ParserTest, OnUpdateLookaheadEofError) {
     EXPECT_THAT(CheckedPgRawParser(test_string.c_str()),
                 StatusIs(absl::StatusCode::kInvalidArgument,
                          HasSubstr("syntax error at end of input")));
+  }
+}
+
+// An invalid escape in a U&'...' literal that is continued over multiple lines
+// (with multibyte characters before the escape) must report the invalid escape.
+// Upstream PostgreSQL computes the error location as if the continued literal
+// were contiguous, which can land inside a multibyte character and make
+// scanner_errposition() raise "invalid byte sequence for encoding" instead.
+TEST_F(ParserTest, ContinuedUnicodeLiteralInvalidEscapeError) {
+  // "\xc3\xa9" is "é" in UTF-8.
+  const char* test_string = "SELECT U&'a'\n'\xc3\xa9\xc3\xa9\\zzzz'";
+  EXPECT_THAT(
+      CheckedPgRawParser(test_string),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               AllOf(HasSubstr("invalid Unicode escape"),
+                     Not(HasSubstr("invalid byte sequence for encoding")))));
+}
+
+// A multibyte character following a \u high surrogate must be quoted in full in
+// the error message. The scanner's <xeu>. rule matches a single byte, so only
+// the first byte of the character used to end up in the message, which made the
+// error message invalid UTF-8.
+//
+// "\xc3\xa9" is "é" and "\xe4\xb8\xad" is "中" in UTF-8.
+TEST_F(ParserTest, InvalidSurrogatePairErrorQuotesWholeMultibyteCharacter) {
+  // Spangres uses the default SQL_ASCII database encoding, where the encoding
+  // of high-bit bytes is unknown: the whole run of high-bit bytes is quoted.
+  ASSERT_EQ(GetDatabaseEncoding(), PG_SQL_ASCII);
+  std::vector<std::pair<std::string, std::string>> test_cases{
+      {"SELECT E'\\uD800\xc3\xa9';", "\xc3\xa9"},
+      {"SELECT E'\\uD800\xc3\xa9\xe4\xb8\xad';", "\xc3\xa9\xe4\xb8\xad"},
+      {"SELECT E'\\uD800\xc3\xa9x';", "\xc3\xa9"},
+  };
+  for (const auto& [test_string, quoted] : test_cases) {
+    SCOPED_TRACE(test_string);
+    EXPECT_THAT(CheckedPgRawParser(test_string.c_str()),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr(absl::StrCat(
+                             "invalid Unicode surrogate pair at or near \"",
+                             quoted, "\""))));
+  }
+}
+
+// Same as above, but with a multibyte database encoding, where exactly the
+// first character after the high surrogate is quoted.
+TEST_F(ParserTest, InvalidSurrogatePairErrorQuotesFirstCharacterInUtf8) {
+  SetDatabaseEncoding(PG_UTF8);
+  absl::Cleanup restore_encoding = [] { SetDatabaseEncoding(PG_SQL_ASCII); };
+  std::vector<std::string> test_strings{
+      "SELECT E'\\uD800\xc3\xa9';",
+      "SELECT E'\\uD800\xc3\xa9\xe4\xb8\xad';",
+      "SELECT E'\\uD800\xc3\xa9x';",
+  };
+  for (const std::string& test_string : test_strings) {
+    SCOPED_TRACE(test_string);
+    EXPECT_THAT(CheckedPgRawParser(test_string.c_str()),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         HasSubstr("invalid Unicode surrogate pair at or near "
+                                   "\"\xc3\xa9\"")));
   }
 }
 

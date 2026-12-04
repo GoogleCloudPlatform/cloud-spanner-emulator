@@ -150,6 +150,22 @@ ForeignKeyActionEffector::ForeignKeyActionEffector(
           GetKeyPrefixShape(foreign_key->referencing_columns(),
                             foreign_key->referencing_table()->primary_key())) {}
 
+absl::Status ForeignKeyActionEffector::ApplyReferentialAction(
+    const ActionContext* ctx, const Key& referencing_key) const {
+  if (on_delete_action_ == ForeignKey::Action::kCascade) {
+    ctx->effects()->Delete(foreign_key_->referencing_table(), referencing_key);
+  } else if (on_delete_action_ == ForeignKey::Action::kSetNull) {
+    std::vector<googlesql::Value> null_values;
+    null_values.reserve(foreign_key_->referencing_columns().size());
+    for (const Column* col : foreign_key_->referencing_columns()) {
+      null_values.push_back(googlesql::Value::Null(col->GetType()));
+    }
+    ctx->effects()->Update(foreign_key_->referencing_table(), referencing_key,
+                           foreign_key_->referencing_columns(), null_values);
+  }
+  return absl::OkStatus();
+}
+
 absl::Status ForeignKeyActionEffector::ProcessDeleteForUnorderedReferencingKey(
     const ActionContext* ctx, const Key& referenced_key) const {
   const std::vector<std::optional<int>> column_order =
@@ -161,12 +177,12 @@ absl::Status ForeignKeyActionEffector::ProcessDeleteForUnorderedReferencingKey(
   // If the foreign key is a prefix but the order of the columns is
   // different, then we need to read all the rows in the referencing table
   // that match the prefix of the key.
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<StorageIterator> itr,
-                     ctx->store()->Read(foreign_key_->referencing_table(),
-                                        KeyRange::Prefix(referencing_key), {}));
-    while (itr->Next()) {
-      ctx->effects()->Delete(foreign_key_->referencing_table(), itr->Key());
-    }
+  GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<StorageIterator> itr,
+                   ctx->store()->Read(foreign_key_->referencing_table(),
+                                      KeyRange::Prefix(referencing_key), {}));
+  while (itr->Next()) {
+    GOOGLESQL_RETURN_IF_ERROR(ApplyReferentialAction(ctx, itr->Key()));
+  }
   return absl::OkStatus();
 }
 
@@ -197,7 +213,7 @@ absl::Status ForeignKeyActionEffector::ProcessDeleteForNonPKReferencingKey(
   while (itr->Next()) {
     Key referencing_key =
         ComputePk(itr->Key().column_values(), index_column_order);
-    ctx->effects()->Delete(foreign_key_->referencing_table(), referencing_key);
+    GOOGLESQL_RETURN_IF_ERROR(ApplyReferentialAction(ctx, referencing_key));
   }
   return absl::OkStatus();
 }
@@ -212,7 +228,7 @@ absl::Status ForeignKeyActionEffector::ProcessDeleteByKey(
                        ctx->store()->Read(foreign_key_->referencing_table(),
                                           KeyRange::Point(referenced_key), {}));
       while (itr->Next()) {
-        ctx->effects()->Delete(foreign_key_->referencing_table(), itr->Key());
+        GOOGLESQL_RETURN_IF_ERROR(ApplyReferentialAction(ctx, itr->Key()));
       }
       break;
     }
@@ -224,7 +240,7 @@ absl::Status ForeignKeyActionEffector::ProcessDeleteByKey(
           ctx->store()->Read(foreign_key_->referencing_table(),
                              KeyRange::Prefix(referenced_key), {}));
       while (itr->Next()) {
-        ctx->effects()->Delete(foreign_key_->referencing_table(), itr->Key());
+        GOOGLESQL_RETURN_IF_ERROR(ApplyReferentialAction(ctx, itr->Key()));
       }
       break;
     }

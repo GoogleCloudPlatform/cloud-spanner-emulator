@@ -161,11 +161,101 @@ ALTER CHANGE STREAM change_stream SET OPTIONS (value_capture_type = 'OLD_AND_NEW
 --
 CREATE CHANGE STREAM change_stream OPTIONS ( value_capture_type = 'OLD_AND_NEW_VALUES', retention_period = '2d', exclude_insert = true, exclude_update = false, exclude_delete = true, allow_txn_exclusion = true, exclude_ttl_deletes = false );
 ==
+# Options are printed in a canonical order, not in the order they were set.
+CREATE CHANGE STREAM change_stream OPTIONS ( exclude_ttl_deletes = true, retention_period = '7d', exclude_insert = true, value_capture_type = 'NEW_ROW' );
+--
+CREATE CHANGE STREAM change_stream OPTIONS ( value_capture_type = 'NEW_ROW', retention_period = '7d', exclude_insert = true, exclude_ttl_deletes = true );
+==
+# ALTER CHANGE STREAM SET OPTIONS keeps the options that are not mentioned.
+CREATE CHANGE STREAM change_stream OPTIONS ( retention_period = '7d', value_capture_type = 'NEW_ROW', exclude_insert = true, exclude_ttl_deletes = true );
+ALTER CHANGE STREAM change_stream SET OPTIONS ( exclude_delete = true );
+--
+CREATE CHANGE STREAM change_stream OPTIONS ( value_capture_type = 'NEW_ROW', retention_period = '7d', exclude_insert = true, exclude_delete = true, exclude_ttl_deletes = true );
+==
+# Successive ALTER CHANGE STREAM SET OPTIONS statements accumulate, and a later
+# statement overrides the options it mentions.
+CREATE CHANGE STREAM change_stream OPTIONS ( retention_period = '7d', exclude_ttl_deletes = true );
+ALTER CHANGE STREAM change_stream SET OPTIONS ( retention_period = '2d', allow_txn_exclusion = true );
+ALTER CHANGE STREAM change_stream SET OPTIONS ( exclude_delete = true );
+--
+CREATE CHANGE STREAM change_stream OPTIONS ( retention_period = '2d', exclude_delete = true, allow_txn_exclusion = true, exclude_ttl_deletes = true );
+==
+# An option set to NULL is not printed, even next to options that are set.
+CREATE CHANGE STREAM change_stream OPTIONS ( retention_period = '7d', value_capture_type = NULL );
+--
+CREATE CHANGE STREAM change_stream OPTIONS ( retention_period = '7d' );
+==
+# ALTER CHANGE STREAM SET OPTIONS with NULL resets the option to its default.
+CREATE CHANGE STREAM change_stream OPTIONS ( retention_period = '7d', value_capture_type = 'NEW_ROW', exclude_update = true );
+ALTER CHANGE STREAM change_stream SET OPTIONS ( value_capture_type = NULL, exclude_update = NULL );
+--
+CREATE CHANGE STREAM change_stream OPTIONS ( retention_period = '7d' );
+==
+# ALTER CHANGE STREAM SET OPTIONS with NULL for every option.
+CREATE CHANGE STREAM change_stream OPTIONS ( retention_period = '7d', value_capture_type = 'NEW_ROW', exclude_insert = true, exclude_update = true, exclude_delete = true, allow_txn_exclusion = true, exclude_ttl_deletes = true );
+ALTER CHANGE STREAM change_stream SET OPTIONS ( retention_period = NULL, value_capture_type = NULL, exclude_insert = NULL, exclude_update = NULL, exclude_delete = NULL, allow_txn_exclusion = NULL, exclude_ttl_deletes = NULL );
+--
+CREATE CHANGE STREAM change_stream;
+==
+# CREATE CHANGE STREAM with NULL options leaves the options at their defaults.
+CREATE CHANGE STREAM change_stream OPTIONS ( value_capture_type = NULL, exclude_insert = NULL );
+--
+CREATE CHANGE STREAM change_stream;
+==
 # ALTER CHANGE STREAM DROP FOR ALL;
 CREATE CHANGE STREAM change_stream FOR ALL;
 ALTER CHANGE STREAM change_stream DROP FOR ALL;
 --
 CREATE CHANGE STREAM change_stream;
+==
+# ALTER CHANGE STREAM SET FOR another table releases a table that was tracked
+# by explicit columns, so that the table can be dropped.
+CREATE TABLE a (
+  id INT64 NOT NULL,
+  c1 STRING(MAX),
+) PRIMARY KEY(id);
+CREATE TABLE b (
+  id INT64 NOT NULL,
+) PRIMARY KEY(id);
+CREATE CHANGE STREAM s FOR a(c1);
+ALTER CHANGE STREAM s SET FOR b;
+DROP TABLE a;
+--
+CREATE TABLE b ( id INT64 NOT NULL, ) PRIMARY KEY(id); CREATE CHANGE STREAM s FOR b;
+==
+# ALTER CHANGE STREAM DROP FOR ALL releases a table that was tracked by its
+# primary key only, so that the table can be dropped in the same batch.
+CREATE TABLE a (
+  id INT64 NOT NULL,
+  c1 STRING(MAX),
+) PRIMARY KEY(id);
+CREATE CHANGE STREAM s FOR a();
+ALTER CHANGE STREAM s DROP FOR ALL;
+DROP TABLE a;
+--
+CREATE CHANGE STREAM s;
+==
+# Renaming a table rewrites the FOR clause of the change streams that name it.
+CREATE TABLE a (
+  id INT64 NOT NULL,
+  c1 STRING(MAX),
+) PRIMARY KEY(id);
+CREATE CHANGE STREAM s1 FOR a;
+CREATE CHANGE STREAM s2 FOR a(c1);
+ALTER TABLE a RENAME TO b;
+--
+CREATE TABLE b ( id INT64 NOT NULL, c1 STRING(MAX), ) PRIMARY KEY(id); CREATE CHANGE STREAM s1 FOR b; CREATE CHANGE STREAM s2 FOR b(c1);
+==
+# A synonym cannot be used in the FOR clause of a change stream.
+# --skip_prod_env Prod returns INVALID_ARGUMENT where the emulator returns
+# FAILED_PRECONDITION for change stream FOR clause errors.
+CREATE TABLE a (
+  id INT64 NOT NULL,
+) PRIMARY KEY(id);
+ALTER TABLE a ADD SYNONYM a_syn;
+CREATE CHANGE STREAM s FOR a_syn;
+--
+ERROR: FAILED_PRECONDITION: Change Stream s cannot track a_syn because either Change Streams do not track database objects of this type, or this Table does not exist.
 ==
 # DROP CHANGE STREAM;
 CREATE CHANGE STREAM change_stream;

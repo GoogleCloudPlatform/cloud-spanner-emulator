@@ -31,8 +31,6 @@
 
 #include "third_party/spanner_pg/shims/timezone_helper.h"
 
-#include <cstdlib>
-
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
@@ -98,10 +96,6 @@ absl::Status InitTimezoneOffset(int32_t gmt_offset) {
 void CleanupTimezone() {
   session_timezone = nullptr;
   log_timezone = nullptr;
-  if (gmtptr != nullptr) {
-    free(gmtptr);
-    gmtptr = nullptr;
-  }
   ClearTimezoneHashtablePointer();
 }
 

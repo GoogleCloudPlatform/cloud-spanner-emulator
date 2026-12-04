@@ -607,7 +607,7 @@ TEST_P(QueryTransformationTest, TestTransform) {
       test_case.gsql_query(), &type_factory, analyzer_options, &gsql_output));
 
   auto transformer = std::make_unique<ForwardTransformer>(
-      adapter_holder->ReleaseCatalogAdapter());
+      adapter_holder->ReleaseCatalogAdapter(), &type_factory);
 
   const ResolvedStatement* gsql_statement = gsql_output->resolved_statement();
   std::unique_ptr<const ResolvedStatement> transformed_statement;
@@ -1369,7 +1369,7 @@ TEST_F(QueryTransformerTest, UnsupportedUpdateWithFromClause) {
       "update keyvalue set value='abc' from keyvalue kv2 where "
       "keyvalue.key=kv2.key";
   EXPECT_THAT(
-      ForwardTransformQuery(sql, analyzer_options_),
+      ForwardTransformQuery(sql, analyzer_options_, &type_factory_),
       StatusIs(absl::StatusCode::kUnimplemented,
                HasSubstr("UPDATE...FROM statements are not supported")));
 }
@@ -1404,10 +1404,11 @@ TEST(TransformerTest, PruneUnusedPrunesOneColumn) {
   googlesql::AnalyzerOptions options = GetSpangresTestAnalyzerOptions();
   ASSERT_TRUE(options.prune_unused_columns());
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const googlesql::AnalyzerOutput> gsql_output,
       ParseAnalyzeAndTransformStatement("select key, value from keyvalue",
-                                        options));
+                                        options, &type_factory));
 
   // We expect that "key" and "value" were not pruned and only "_exists" was
   // pruned.
@@ -1431,9 +1432,11 @@ TEST(TransformerTest, PruneUnusedPrunesMultipleColumns) {
   googlesql::AnalyzerOptions options = GetSpangresTestAnalyzerOptions();
   ASSERT_TRUE(options.prune_unused_columns());
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const googlesql::AnalyzerOutput> gsql_output,
-      ParseAnalyzeAndTransformStatement("select value from keyvalue", options));
+      ParseAnalyzeAndTransformStatement("select value from keyvalue", options,
+                                        &type_factory));
 
   // We expect that "key" and "exists_" were pruned from the table scan. That
   // should leave a single "value" column.
@@ -1449,10 +1452,11 @@ TEST(TransformerTest, PruneUnusedPrunesInsert) {
   googlesql::AnalyzerOptions options = GetSpangresTestAnalyzerOptions();
   ASSERT_TRUE(options.prune_unused_columns());
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const googlesql::AnalyzerOutput> gsql_output,
       ParseAnalyzeAndTransformStatement(
-          "insert into keyvalue values (1, 'abc')", options));
+          "insert into keyvalue values (1, 'abc')", options, &type_factory));
 
   // We are implicitly inserting into "key" and "value" columns so we expect
   // that "key" and "value" were not pruned and only "_exists" was pruned.
@@ -1478,11 +1482,12 @@ TEST(TransformerTest, InsertOnConflictDoNothing) {
       googlesql::FEATURE_INSERT_ON_CONFLICT_CLAUSE);
   ASSERT_TRUE(options.prune_unused_columns());
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const googlesql::AnalyzerOutput> gsql_output,
       ParseAnalyzeAndTransformStatement(
           "INSERT INTO keyvalue VALUES (1, 'abc') ON CONFLICT(key) DO NOTHING",
-          options));
+          options, &type_factory));
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(const googlesql::ResolvedTableScan* table_scan,
                        GetTableScan(gsql_output.get()));
@@ -1505,12 +1510,13 @@ TEST(TransformerTest, InsertOnConflictDoUpdate) {
       googlesql::FEATURE_INSERT_ON_CONFLICT_CLAUSE);
   ASSERT_TRUE(options.prune_unused_columns());
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const googlesql::AnalyzerOutput> gsql_output,
       ParseAnalyzeAndTransformStatement(
           "INSERT INTO keyvalue VALUES (1, 'abc') ON CONFLICT(key) "
           "DO UPDATE SET key = excluded.key, value = excluded.value",
-          options));
+          options, &type_factory));
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(const googlesql::ResolvedTableScan* table_scan,
                        GetTableScan(gsql_output.get()));
@@ -1531,10 +1537,12 @@ TEST(TransformerTest, PruneUnusedPrunesDelete) {
   googlesql::AnalyzerOptions options = GetSpangresTestAnalyzerOptions();
   ASSERT_TRUE(options.prune_unused_columns());
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const googlesql::AnalyzerOutput> gsql_output,
       ParseAnalyzeAndTransformStatement(
-          "delete from keyvalue where value = 'f in the chat'", options));
+          "delete from keyvalue where value = 'f in the chat'", options,
+          &type_factory));
 
   // We are deleting by specifying the "value" column so we expect
   // that "value" was not pruned and "key" and "_exists" were pruned.
@@ -1558,11 +1566,12 @@ TEST(TransformerTest, PruneUnusedPrunesUpdate) {
   googlesql::AnalyzerOptions options = GetSpangresTestAnalyzerOptions();
   ASSERT_TRUE(options.prune_unused_columns());
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const googlesql::AnalyzerOutput> gsql_output,
       ParseAnalyzeAndTransformStatement(
           "update keyvalue set key=1234567890123, value='its a new day';",
-          options));
+          options, &type_factory));
 
   // We are updating "key" and "value" columns so we expect that "key" and
   // "value" were not pruned and only "_exists" was pruned.
@@ -1586,10 +1595,11 @@ TEST(TransformerTest, PruneUnusedPrunesUpdateValueOnly) {
   googlesql::AnalyzerOptions options = GetSpangresTestAnalyzerOptions();
   ASSERT_TRUE(options.prune_unused_columns());
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const googlesql::AnalyzerOutput> gsql_output,
       ParseAnalyzeAndTransformStatement("UPDATE keyvalue SET value = '10'",
-                                        options));
+                                        options, &type_factory));
 
   // We are updating the "value" column so we expect that "key" and "_exists"
   // were pruned.
@@ -1613,10 +1623,12 @@ TEST(TransformerTest, PruneUnusedPrunesUpdateKeyAndValue) {
   googlesql::AnalyzerOptions options = GetSpangresTestAnalyzerOptions();
   ASSERT_TRUE(options.prune_unused_columns());
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const googlesql::AnalyzerOutput> gsql_output,
       ParseAnalyzeAndTransformStatement(
-          "UPDATE keyvalue SET value = 'abc' WHERE key=1", options));
+          "UPDATE keyvalue SET value = 'abc' WHERE key=1", options,
+          &type_factory));
 
   // We are updating the "value" column and referencing "key" in the WHERE
   // clause so we expect that "key" and "value" are retained and only
@@ -1643,7 +1655,7 @@ TEST_F(QueryTransformerTest, ExpressionRecursionLimitTest) {
   absl::SetFlag(&FLAGS_spangres_expression_recursion_limit, 3);
 
   const std::string sql = "select 1+1+2+3+4";
-  EXPECT_THAT(ForwardTransformQuery(sql, analyzer_options_),
+  EXPECT_THAT(ForwardTransformQuery(sql, analyzer_options_, &type_factory_),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("SQL expression limit exceeded")));
   absl::SetFlag(&FLAGS_spangres_expression_recursion_limit, recursion_limit);
@@ -1657,7 +1669,7 @@ TEST_F(QueryTransformerTest, MultipleExpressionsTest) {
   const std::string sql = "select 1+1,1+2, 1+3, 1+4";
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       std::unique_ptr<const ResolvedStatement> transformed_statement,
-      ForwardTransformQuery(sql, analyzer_options_));
+      ForwardTransformQuery(sql, analyzer_options_, &type_factory_));
 
   // Validate the resolved AST.
   googlesql::Validator validator(analyzer_options_.language());
@@ -1681,7 +1693,7 @@ TEST_F(QueryTransformerTest, SetRecursionDepth) {
   const std::string sql =
       "select 1 intersect select 2 union select 3 except select 4";
 
-  EXPECT_THAT(ForwardTransformQuery(sql, analyzer_options_),
+  EXPECT_THAT(ForwardTransformQuery(sql, analyzer_options_, &type_factory_),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr(
                            "SQL set operation recursion limit exceeded")));
@@ -1696,7 +1708,7 @@ TEST_F(QueryTransformerTest, UnsupportedQueryFields) {
 
   // Run the forward transformer.
   auto transformer = std::make_unique<ForwardTransformer>(
-      adapter_holder->ReleaseCatalogAdapter());
+      adapter_holder->ReleaseCatalogAdapter(), &type_factory_);
 
   // ON CONFLICT without an action.
   query->onConflict = makeNode(OnConflictExpr);
@@ -1814,7 +1826,170 @@ TEST_F(QueryTransformerTest, CorrelatedSubqueryWithHavingAggregate) {
   for (const std::string& sql : queries) {
     GOOGLESQL_ASSERT_OK_AND_ASSIGN(
         std::unique_ptr<const ResolvedStatement> transformed_statement,
-        ForwardTransformQuery(sql, analyzer_options_));
+        ForwardTransformQuery(sql, analyzer_options_, &type_factory_));
+    googlesql::Validator validator(analyzer_options_.language());
+    GOOGLESQL_ASSERT_OK(validator.ValidateResolvedStatement(transformed_statement.get()))
+        << "Failed for SQL: " << sql;
+  }
+}
+
+TEST_F(QueryTransformerTest, DuplicateSelectGroupByExprWithHavingOrOrderBy) {
+  const std::vector<std::string> queries = {
+      // Duplicate SELECT expression with GROUP BY expression and HAVING.
+      "SELECT key + 1 AS col1, key + 1 AS col2 FROM keyvalue "
+      "GROUP BY key + 1 HAVING count(*) > 0",
+      // Duplicate SELECT expression with GROUP BY alias and HAVING.
+      "SELECT key + 1 AS col1, key + 1 AS col2 FROM keyvalue "
+      "GROUP BY col1 HAVING true",
+      // Duplicate SELECT expression with GROUP BY second alias and HAVING.
+      "SELECT key + 1 AS col1, key + 1 AS col2 FROM keyvalue "
+      "GROUP BY col2 HAVING true",
+      // Duplicate SELECT expression with GROUP BY ordinal and ORDER BY ordinal.
+      "SELECT key + 1 AS col1, key + 1 AS col2 FROM keyvalue "
+      "GROUP BY 1 ORDER BY 1",
+      // Duplicate SELECT expression with GROUP BY second ordinal and ORDER BY
+      // first ordinal.
+      "SELECT key + 1 AS col1, key + 1 AS col2 FROM keyvalue "
+      "GROUP BY 2 ORDER BY 1",
+      // Duplicate SELECT expression with GROUP BY expression and ORDER BY
+      // expression.
+      "SELECT key + 1 AS col1, key + 1 AS col2 FROM keyvalue "
+      "GROUP BY key + 1 ORDER BY key + 1",
+      // Duplicate SELECT expression with both HAVING and ORDER BY.
+      "SELECT key + 1 AS col1, key + 1 AS col2 FROM keyvalue "
+      "GROUP BY key + 1 HAVING count(*) >= 1 ORDER BY col2 DESC",
+      // Three identical SELECT expressions with GROUP BY and HAVING/ORDER BY.
+      "SELECT key + 1 AS c1, key + 1 AS c2, key + 1 AS c3 FROM keyvalue "
+      "GROUP BY 1 HAVING true ORDER BY 3",
+      // Duplicate SELECT expression with SELECT DISTINCT, GROUP BY, and ORDER
+      // BY.
+      "SELECT DISTINCT key + 1 AS col1, key + 1 AS col2 FROM keyvalue "
+      "GROUP BY 1 ORDER BY 1",
+      // Subquery with correlated GROUP BY item and duplicate SELECT GROUP BY
+      // expressions with ORDER BY.
+      "SELECT (SELECT subquery2.a_39 FROM (SELECT (key+1) AS a_38, (key+1) AS "
+      "a_39 FROM (SELECT 1 as key) subquery3 GROUP BY a_2, (key+1), (key+1) "
+      "ORDER BY (key+1) DESC) subquery2) as a_44 FROM (SELECT 'abc' as a_2) "
+      "sub",
+  };
+
+  for (const std::string& sql : queries) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedStatement> transformed_statement,
+        ForwardTransformQuery(sql, analyzer_options_, &type_factory_));
+    googlesql::Validator validator(analyzer_options_.language());
+    GOOGLESQL_ASSERT_OK(validator.ValidateResolvedStatement(transformed_statement.get()))
+        << "Failed for SQL: " << sql;
+  }
+}
+
+TEST_F(QueryTransformerTest, JoinUsingWithRelabelType) {
+  const std::vector<std::string> queries = {
+      // INNER JOIN ... USING on varchar(10) vs varchar(20) selecting merged
+      // column, qualified columns, SELECT *, and omitting the USING column.
+      "SELECT a.key, b.key, v FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (v)",
+      "SELECT * FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (v)",
+      "SELECT a.key FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (v)",
+      // LEFT, RIGHT, and FULL JOIN ... USING on varchar(10) vs varchar(20).
+      "SELECT a.key, b.key, v FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "LEFT JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (v)",
+      "SELECT * FROM "
+      "(SELECT key AS a_key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "LEFT JOIN (SELECT key AS b_key, value::varchar(20) AS v FROM "
+      "keyvaluecopy) AS b USING (v)",
+      "SELECT a.key, b.key FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "LEFT JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (v)",
+      "SELECT a.key, b.key, v FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "RIGHT JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (v)",
+      "SELECT * FROM "
+      "(SELECT key AS a_key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "RIGHT JOIN (SELECT key AS b_key, value::varchar(20) AS v FROM "
+      "keyvaluecopy) AS b USING (v)",
+      "SELECT a.key, b.key FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "RIGHT JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (v)",
+      // JOIN ... USING on varchar(10) vs text and unparameterized varchar vs
+      // text across INNER, LEFT, RIGHT, and FULL joins.
+      "SELECT a.key, b.key, v FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "JOIN (SELECT key, value::text AS v FROM keyvaluecopy) AS b "
+      "USING (v)",
+      "SELECT a.key, b.key, value FROM keyvalue AS a "
+      "JOIN (SELECT key, value::text AS value FROM keyvaluecopy) AS b "
+      "USING (value)",
+      "SELECT a.key, b.key, value FROM keyvalue AS a "
+      "LEFT JOIN (SELECT key, value::text AS value FROM keyvaluecopy) AS b "
+      "USING (value)",
+      "SELECT a.key, b.key, value FROM "
+      "(SELECT key, value::text AS value FROM keyvalue) AS a "
+      "RIGHT JOIN keyvaluecopy AS b "
+      "USING (value)",
+      // Multi-column JOIN ... USING (key, v) mixing Var and RelabelType.
+      "SELECT * FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (key, v)",
+      "SELECT * FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "LEFT JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (key, v)",
+      "SELECT * FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "RIGHT JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (key, v)",
+      // 3-way JOIN ... USING and GROUP BY / HAVING / ORDER BY on the merged
+      // USING column.
+      "SELECT a.key, b.key, c.key, v FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "LEFT JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (v) "
+      "LEFT JOIN (SELECT key, value::varchar(30) AS v FROM keyvaluecopy2) AS c "
+      "USING (v)",
+      "SELECT v, count(*) FROM "
+      "(SELECT key, value::varchar(10) AS v FROM keyvalue) AS a "
+      "JOIN (SELECT key, value::varchar(20) AS v FROM keyvaluecopy) AS b "
+      "USING (v) "
+      "JOIN (SELECT key, value::varchar(30) AS v FROM keyvaluecopy2) AS c "
+      "USING (v) "
+      "GROUP BY v HAVING count(*) > 0 ORDER BY v",
+  };
+
+  for (const std::string& sql : queries) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedStatement> transformed_statement,
+        ForwardTransformQuery(sql, analyzer_options_, &type_factory_));
+    googlesql::Validator validator(analyzer_options_.language());
+    GOOGLESQL_ASSERT_OK(validator.ValidateResolvedStatement(transformed_statement.get()))
+        << "Failed for SQL: " << sql;
+  }
+}
+
+TEST_F(QueryTransformerTest, CrossJoinUnnest) {
+  const std::vector<std::string> queries = {
+      "select * from keyvalue cross join unnest(array[1, 2])",
+      "select * from keyvalue cross join unnest(array[1, 2]) as t(x)",
+  };
+
+  for (const std::string& sql : queries) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<const ResolvedStatement> transformed_statement,
+        ForwardTransformQuery(sql, analyzer_options_, &type_factory_));
     googlesql::Validator validator(analyzer_options_.language());
     GOOGLESQL_ASSERT_OK(validator.ValidateResolvedStatement(transformed_statement.get()))
         << "Failed for SQL: " << sql;

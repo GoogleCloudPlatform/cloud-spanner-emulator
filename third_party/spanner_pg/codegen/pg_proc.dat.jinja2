@@ -63,6 +63,17 @@
   prosrc => 'compact_all'
 },
 
+{
+  oid => '50100',
+  proname => 'force_retry_queue',
+  pronamespace => 'spanner',
+  prolang => 'spanner_internal',
+  prokind => 'p',
+  prorettype => 'void',
+  proargtypes => 'text',
+  prosrc => 'force_retry_queue'
+},
+
 # Automated entries
 {%- for entry in pg_proc_entries %}
 {

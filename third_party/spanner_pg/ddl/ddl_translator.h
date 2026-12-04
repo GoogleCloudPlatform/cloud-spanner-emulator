@@ -123,6 +123,9 @@ struct TranslationOptions {
   // enable_change_streams_per_placement_tvf_option allows the
   // per_placement_tvf option for CREATE CHANGE STREAM.
   bool enable_change_streams_per_placement_tvf_option = false;
+  // If true, allows setting the default isolation level and read lock mode for
+  // read/write transactions.
+  bool enable_default_isolation_level_read_lock_mode = false;
   // enable_data_placement allows creating/updating/deleting placement.
   bool enable_data_placement = false;
   // enable_opt_in_dataplacement_preview allows database option
@@ -170,6 +173,8 @@ struct TranslationOptions {
   bool enable_serial_types = false;
   // enable_uuid_type allows translation of UUID type.
   bool enable_uuid_type = false;
+  bool enable_vector_index = false;
+  bool enable_vector_index_rebuild = false;
   bool enable_tables_without_primary_keys = false;
   // enable_alter_table_if_exists allows the IF EXISTS clause for ALTER TABLE.
   bool enable_alter_table_if_exists = false;

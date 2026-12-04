@@ -27,18 +27,22 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
+#include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
+#include "absl/types/span.h"
 #include "backend/common/ids.h"
 #include "backend/schema/ddl/operations.pb.h"
 #include "backend/schema/graph/schema_node.h"
 #include "backend/schema/updater/schema_validation_context.h"
+#include "google/protobuf/repeated_ptr_field.h"
 
 namespace google {
 namespace spanner {
 namespace emulator {
 namespace backend {
 
-inline constexpr absl::string_view kChangeStreamRetentionPeriodDefault = "1d";
+inline constexpr int64_t kChangeStreamRetentionPeriodDefaultSeconds =
+    7 * 24 * 60 * 60;
 inline constexpr absl::string_view kChangeStreamValueCaptureTypeDefault =
     "OLD_AND_NEW_VALUES";
 inline constexpr absl::string_view kChangeStreamValueCaptureTypeNewRow =
@@ -96,6 +100,10 @@ class ChangeStream : public SchemaNode {
     return for_clause_.has_value() ? &for_clause_.value() : nullptr;
   }
 
+  // Returns true if this change stream tracks the whole table (all current and
+  // future trackable columns), either via `FOR ALL` or `FOR <table_name>`.
+  bool TracksWholeTable(absl::string_view table_name) const;
+
   std::optional<bool> exclude_insert() const { return exclude_insert_; }
   std::optional<bool> exclude_update() const { return exclude_update_; }
   std::optional<bool> exclude_delete() const { return exclude_delete_; }
@@ -108,16 +116,11 @@ class ChangeStream : public SchemaNode {
 
   std::optional<std::string> partition_mode() const { return partition_mode_; }
 
-  bool HasExplicitValidOptions() const {
-    return value_capture_type().has_value() || retention_period().has_value() ||
-           exclude_insert().has_value() || exclude_update().has_value() ||
-           exclude_delete().has_value() || exclude_ttl_deletes().has_value() ||
-           allow_txn_exclusion().has_value() || partition_mode().has_value();
-  }
+  // Returns the options that are explicitly set on this change stream, in the
+  // canonical order used by GetDatabaseDdl.
+  ::google::protobuf::RepeatedPtrField<ddl::SetOption> options() const;
 
-  const ::google::protobuf::RepeatedPtrField<ddl::SetOption> options() const {
-    return options_;
-  }
+  bool HasExplicitValidOptions() const { return !options().empty(); }
 
   std::optional<uint32_t> tvf_postgresql_oid() const {
     return tvf_postgresql_oid_;
@@ -193,8 +196,8 @@ class ChangeStream : public SchemaNode {
   ChangeStreamID id_;
 
   // Parsed retention period in seconds, use for query timestamp validation,
-  // default is 1 day in seconds
-  int64_t parsed_retention_period_ = 24 * 60 * 60;
+  // default is 7 days in seconds
+  int64_t parsed_retention_period_ = kChangeStreamRetentionPeriodDefaultSeconds;
 
   // Timestamp which this change stream is created, use for prevent querying
   // change stream before creation
@@ -206,8 +209,6 @@ class ChangeStream : public SchemaNode {
   // work since we need to support ShallowClone() and the ownership will be
   // passed to the new object.
   std::optional<ddl::ChangeStreamForClause> for_clause_;
-
-  ::google::protobuf::RepeatedPtrField<ddl::SetOption> options_;
 
   // The backing table that stores the change stream data.
   const Table* change_stream_data_table_;
@@ -229,6 +230,11 @@ class ChangeStream : public SchemaNode {
   // is false if not set.
   std::optional<bool> exclude_ttl_deletes_ = std::nullopt;
 };
+
+// Returns the comma-separated names of `change_streams`, for error messages.
+std::string JoinChangeStreamNames(
+    absl::Span<const ChangeStream* const> change_streams);
+
 }  // namespace backend
 }  // namespace emulator
 }  // namespace spanner

@@ -195,6 +195,18 @@ void SetSequenceOptionsForIdentityColumn(
   }
 }
 
+static const auto* kValidIsolationLevels =
+    new absl::flat_hash_set<absl::string_view>({
+        "serializable",
+        "repeatable read",
+    });
+
+static const auto* kValidReadLockModes =
+    new absl::flat_hash_set<absl::string_view>({
+        "pessimistic",
+        "optimistic",
+    });
+
 // A class that processes a set of Cloud Spanner DDL statements, and applies
 // them to an existing (or empty) `Schema` to obtain the updated `Schema`.
 //
@@ -657,6 +669,8 @@ class SchemaUpdaterImpl {
   absl::Status RenameTo(const ddl::AlterTable::RenameTo& rename_to,
                         const Table* table);
   absl::Status RenameTable(const ddl::RenameTable& rename_table);
+  absl::Status RenameTableInChangeStreams(const Table* table,
+                                          const std::string& new_table_name);
   absl::Status AddSynonym(const std::string& synonym, const Table* table);
   absl::Status DropSynonym(const ddl::AlterTable::DropSynonym& drop_synonym,
                            const Table* table);
@@ -1345,9 +1359,20 @@ absl::Status SchemaUpdaterImpl::ProcessLocalityGroupOption(
     const ddl::SetOption& option, Modifier* modifier) {
   if (option.has_string_value()) {
     GOOGLESQL_RETURN_IF_ERROR(AssignNewLocalityGroup(option.string_value(), modifier));
+  } else if (option.has_null_value() && option.null_value()) {
+    const LocalityGroup* old_locality_group = modifier->get()->locality_group();
+    if (old_locality_group != nullptr) {
+      GOOGLESQL_RETURN_IF_ERROR(AlterNode<LocalityGroup>(
+          old_locality_group,
+          [](LocalityGroup::Editor* editor) -> absl::Status {
+            editor->decrement_use_count();
+            return absl::OkStatus();
+          }));
+    }
+    modifier->set_locality_group(nullptr);
   } else {
     GOOGLESQL_RET_CHECK(false) << "Option " << ddl::kLocalityGroupOptionName
-                     << " can only take string_value.";
+                     << " can only take string_value or null_value.";
   }
   return absl::OkStatus();
 }
@@ -1483,6 +1508,28 @@ absl::Status SchemaUpdaterImpl::SetDatabaseOptions(
         modifier->set_default_leader(std::nullopt);
       }
     }
+
+    if ((absl::StripPrefix(option.option_name(), "spanner.internal.cloud_") ==
+         ddl::kInternalDefaultIsolationLevelOptionName)) {
+      if (option.has_string_value()) {
+        std::optional<std::string> default_transaction_isolation =
+            option.string_value();
+        modifier->set_default_transaction_isolation(
+            default_transaction_isolation);
+      } else if (option.has_null_value()) {
+        modifier->set_default_transaction_isolation(std::nullopt);
+      }
+    }
+    if (absl::StripPrefix(option.option_name(), "spanner.internal.cloud_") ==
+        ddl::kDefaultReadLockModeOptionName) {
+      if (option.has_string_value()) {
+        std::optional<std::string> default_read_lock_mode =
+            option.string_value();
+        modifier->set_default_read_lock_mode(default_read_lock_mode);
+      } else if (option.has_null_value()) {
+        modifier->set_default_read_lock_mode(std::nullopt);
+      }
+    }
   }
   return absl::OkStatus();
 }
@@ -1491,27 +1538,33 @@ template <typename ChangeStreamModifier>
 absl::Status SchemaUpdaterImpl::SetChangeStreamOptions(
     const ::google::protobuf::RepeatedPtrField<ddl::SetOption>& set_options,
     ChangeStreamModifier* modifier) {
-  modifier->set_options(set_options);
   for (const ddl::SetOption& option : set_options) {
-    if (option.has_null_value()) {
-      continue;
-    }
+    // Options not mentioned in the statement keep their current values. An
+    // option set to NULL is cleared so that it falls back to its default.
+    const bool is_null = option.has_null_value();
     if (option.option_name() == ddl::kChangeStreamRetentionPeriodOptionName) {
-      std::optional<std::string> retention_period = option.string_value();
-      modifier->set_retention_period(retention_period);
-      modifier->set_parsed_retention_period(
-          ParseSchemaTimeSpec(*retention_period));
+      if (is_null) {
+        modifier->set_retention_period(std::nullopt);
+        modifier->set_parsed_retention_period(
+            kChangeStreamRetentionPeriodDefaultSeconds);
+      } else {
+        modifier->set_retention_period(option.string_value());
+        modifier->set_parsed_retention_period(
+            ParseSchemaTimeSpec(option.string_value()));
+      }
     } else if (option.option_name() ==
                ddl::kChangeStreamValueCaptureTypeOptionName) {
-      std::optional<std::string> value_capture_type = option.string_value();
-      modifier->set_value_capture_type(value_capture_type);
+      modifier->set_value_capture_type(
+          is_null ? std::nullopt : std::make_optional(option.string_value()));
     } else if (option.option_name() ==
                ddl::kChangeStreamPartitionModeOptionName) {
-      std::optional<std::string> partition_mode = option.string_value();
-      modifier->set_partition_mode(partition_mode);
+      modifier->set_partition_mode(
+          is_null ? std::nullopt : std::make_optional(option.string_value()));
     } else if (ddl::kChangeStreamBooleanOptions->contains(
                    option.option_name())) {
-      modifier->set_boolean_option(option.option_name(), option.bool_value());
+      modifier->set_boolean_option(
+          option.option_name(),
+          is_null ? std::nullopt : std::make_optional(option.bool_value()));
     }
   }
   return absl::OkStatus();
@@ -2424,17 +2477,18 @@ absl::Status SchemaUpdaterImpl::ValidateChangeStreamLimits(
     }
   }
 
-  // Checks the number of change streams tracking the same table.
+  // Checks the number of change streams tracking the same table. Only change
+  // streams tracking the whole table (`FOR ALL`, `FOR T`) count towards the
+  // limit.
   auto validate_table = [&](const Table* table) {
-    absl::flat_hash_set<std::string> all_change_streams;
-    all_change_streams.reserve(table->change_streams().size());
-    for (auto& change_stream : table->change_streams()) {
-      all_change_streams.insert(change_stream->Name());
-    }
-
-    int change_stream_count = table->change_streams().size();
-    if (!all_change_streams.contains(change_stream_name)) {
-      ++change_stream_count;
+    // The change stream being created or altered counts once, whether or not
+    // it already tracks the table.
+    int change_stream_count = 1;
+    for (const ChangeStream* change_stream : table->change_streams()) {
+      if (!absl::EqualsIgnoreCase(change_stream->Name(), change_stream_name) &&
+          change_stream->TracksWholeTable(table->Name())) {
+        ++change_stream_count;
+      }
     }
     if (change_stream_count > limits::kMaxChangeStreamsTrackingATableOrColumn) {
       return error::TooManyChangeStreamsTrackingSameObject(
@@ -2446,17 +2500,16 @@ absl::Status SchemaUpdaterImpl::ValidateChangeStreamLimits(
 
   // Checks the number of change streams tracking the same column.
   auto validate_column = [&](const Column* column) {
-    absl::flat_hash_set<std::string> all_change_streams;
-    all_change_streams.reserve(column->change_streams().size());
-    for (auto& change_stream : column->change_streams()) {
-      all_change_streams.insert(change_stream->Name());
-    }
     // No need to validate this limit for primary key columns because change
     // streams tracking pk columns only don't count towards the number limit (3)
     // of change streams per column.
-    int change_stream_count = column->change_streams().size();
-    if (!all_change_streams.contains(change_stream_name)) {
-      ++change_stream_count;
+    // The change stream being created or altered counts once, whether or not
+    // it already tracks the column.
+    int change_stream_count = 1;
+    for (const ChangeStream* change_stream : column->change_streams()) {
+      if (!absl::EqualsIgnoreCase(change_stream->Name(), change_stream_name)) {
+        ++change_stream_count;
+      }
     }
     if (change_stream_count > limits::kMaxChangeStreamsTrackingATableOrColumn) {
       return error::TooManyChangeStreamsTrackingSameObject(
@@ -2503,13 +2556,8 @@ absl::Status SchemaUpdaterImpl::RegisterTrackedObjects(
     if (!table->is_trackable_by_change_stream()) {
       return error::TrackUntrackableTables(entry.table_name());
     }
-    GOOGLESQL_RETURN_IF_ERROR(AlterNode<Table>(
-        table, [change_stream](Table::Editor* editor) -> absl::Status {
-          editor->add_change_stream_explicitly_tracking_table(change_stream);
-          return absl::OkStatus();
-        }));
+    GOOGLESQL_RETURN_IF_ERROR(AlterNode<Table>(table, table_cb));
     if (entry.has_all_columns()) {
-      GOOGLESQL_RETURN_IF_ERROR(AlterNode<Table>(table, table_cb));
       for (auto& column : table->columns()) {
         if (column->is_trackable_by_change_stream() &&
             !table->FindKeyColumn(column->Name())) {
@@ -2525,12 +2573,6 @@ absl::Status SchemaUpdaterImpl::RegisterTrackedObjects(
         }
         GOOGLESQL_RET_CHECK(column != nullptr);
         GOOGLESQL_RETURN_IF_ERROR(AlterNode<Column>(column, column_cb));
-        GOOGLESQL_RETURN_IF_ERROR(AlterNode<Column>(
-            column, [change_stream](Column::Editor* editor) -> absl::Status {
-              editor->add_change_stream_explicitly_tracking_column(
-                  change_stream);
-              return absl::OkStatus();
-            }));
       }
     }
   }
@@ -2659,6 +2701,10 @@ absl::Status SchemaUpdaterImpl::ValidateChangeStreamForClause(
         change_stream_name);
   }
 
+  // Names in a FOR clause must match the schema objects exactly, including
+  // case. The names are stored verbatim in the change stream's tracked objects
+  // and in INFORMATION_SCHEMA, so a case-insensitive lookup would let `FOR t`
+  // register table `T` under a second, non-canonical key.
   absl::flat_hash_set<absl::string_view> tracked_tables_set;
   for (const ddl::ChangeStreamForClause::TrackedTables::Entry& entry :
        tracked_tables.table_entry()) {
@@ -2675,13 +2721,16 @@ absl::Status SchemaUpdaterImpl::ValidateChangeStreamForClause(
     }
 
     // Tracking a change stream is not supported.
-    if (latest_schema_->FindChangeStream(table_name) != nullptr) {
+    const ChangeStream* tracked_change_stream =
+        latest_schema_->FindChangeStream(table_name);
+    if (tracked_change_stream != nullptr &&
+        tracked_change_stream->Name() == table_name) {
       return error::InvalidTrackedObjectInChangeStream(
           change_stream_name, "Change Stream", table_name);
     }
 
     // Tracking an index is not supported.
-    if (latest_schema_->FindIndex(table_name) != nullptr) {
+    if (latest_schema_->FindIndexCaseSensitive(table_name) != nullptr) {
       return error::InvalidTrackedObjectInChangeStream(change_stream_name,
                                                        "Index", table_name);
     }
@@ -2692,8 +2741,10 @@ absl::Status SchemaUpdaterImpl::ValidateChangeStreamForClause(
     // user specified a FOR clause with table names starting with SPANNER_SYS.*
     // or INFORMATION_SCHEMA.*.
 
-    const Table* table = latest_schema_->FindTable(table_name);
-    if (table == nullptr) {
+    // A synonym resolves to its table, but a change stream can only name the
+    // table itself.
+    const Table* table = latest_schema_->FindTableCaseSensitive(table_name);
+    if (table == nullptr || table->Name() != table_name) {
       return error::UnsupportedTrackedObjectOrNonExistentTableInChangeStream(
           change_stream_name, table_name);
     }
@@ -2715,7 +2766,7 @@ absl::Status SchemaUpdaterImpl::ValidateChangeStreamForClause(
           return error::ChangeStreamDuplicateColumn(change_stream_name,
                                                     column_name, table_name);
         }
-        const Column* column = table->FindColumn(column_name);
+        const Column* column = table->FindColumnCaseSensitive(column_name);
         // Check that the column exists in the table
         if (column == nullptr) {
           return error::NonexistentTrackedColumnInChangeStream(
@@ -3009,9 +3060,14 @@ absl::Status SchemaUpdaterImpl::CreateForeignKeyConstraint(
 }
 
 ForeignKey::Action GetForeignKeyOnDeleteAction(const ddl::ForeignKey& fk) {
-  return fk.on_delete() == ddl::ForeignKey::CASCADE
-             ? ForeignKey::Action::kCascade
-             : ForeignKey::Action::kNoAction;
+  switch (fk.on_delete()) {
+    case ddl::ForeignKey::CASCADE:
+      return ForeignKey::Action::kCascade;
+    case ddl::ForeignKey::SET_NULL:
+      return ForeignKey::Action::kSetNull;
+    default:
+      return ForeignKey::Action::kNoAction;
+  }
 }
 
 absl::StatusOr<const ForeignKey*> SchemaUpdaterImpl::BuildForeignKeyConstraint(
@@ -3085,13 +3141,27 @@ absl::StatusOr<const ForeignKey*> SchemaUpdaterImpl::BuildForeignKeyConstraint(
                                 builder.add_referenced_column(column);
                               }));
   if (ddl_foreign_key.has_on_delete()) {
-    if (ddl_foreign_key.on_delete() != ddl::ForeignKey::ACTION_UNSPECIFIED &&
-        ddl_foreign_key.on_delete() != ddl::ForeignKey::NO_ACTION &&
-        !EmulatorFeatureFlags::instance()
-             .flags()
-             .enable_fk_delete_cascade_action) {
-      return error::ForeignKeyOnDeleteActionUnsupported(
-          ForeignKey::ActionName(GetForeignKeyOnDeleteAction(ddl_foreign_key)));
+    switch (ddl_foreign_key.on_delete()) {
+      case ddl::ForeignKey::CASCADE:
+        if (!EmulatorFeatureFlags::instance()
+                 .flags()
+                 .enable_fk_delete_cascade_action) {
+          return error::ForeignKeyOnDeleteActionUnsupported(
+              ForeignKey::ActionName(
+                  GetForeignKeyOnDeleteAction(ddl_foreign_key)));
+        }
+        break;
+      case ddl::ForeignKey::SET_NULL:
+        if (!EmulatorFeatureFlags::instance()
+                 .flags()
+                 .enable_fk_delete_set_null_action) {
+          return error::ForeignKeyOnDeleteActionUnsupported(
+              ForeignKey::ActionName(
+                  GetForeignKeyOnDeleteAction(ddl_foreign_key)));
+        }
+        break;
+      default:
+        break;
     }
     builder.set_delete_action(GetForeignKeyOnDeleteAction(ddl_foreign_key));
   }
@@ -3504,11 +3574,15 @@ absl::Status SchemaUpdaterImpl::CreateTable(
   builder.set_id(table_id_generator_->NextId(ddl_table.table_name()))
       .set_name(ddl_table.table_name());
 
+  CaseInsensitiveStringSet seen_column_names;
   for (const ddl::ColumnDefinition& ddl_column : ddl_table.column()) {
-    if (builder.get()->FindColumn(ddl_column.column_name()) != nullptr) {
+    if (!seen_column_names.insert(ddl_column.column_name()).second) {
       return error::DuplicateColumnName(
           absl::StrCat(ddl_table.table_name(), ".", ddl_column.column_name()));
     }
+  }
+
+  for (const ddl::ColumnDefinition& ddl_column : ddl_table.column()) {
     GOOGLESQL_ASSIGN_OR_RETURN(
         const Column* column,
         CreateColumn(ddl_column, builder.get(), &ddl_table, dialect));
@@ -4343,11 +4417,29 @@ bool SetStringOption(absl::string_view sdl_type, absl::string_view sdl_name,
   return true;
 }
 
+bool ClearOption(absl::string_view sdl_type, absl::string_view sdl_name,
+                 absl::string_view option_name, google::protobuf::Message* proto,
+                 std::string* error) {
+  const google::protobuf::FieldDescriptor* field =
+      GetFieldDescriptor(sdl_type, sdl_name, option_name, proto, error);
+  if (field == nullptr) {
+    return false;
+  }
+  const google::protobuf::Reflection* reflection = proto->GetReflection();
+  reflection->ClearField(proto, field);
+  return true;
+}
+
 bool ApplyOptions(absl::string_view sdl_type, absl::string_view sdl_name,
                   const OptionList& input, google::protobuf::Message* proto,
                   std::string* error) {
   for (const ddl::SetOption& option : input) {
-    if (option.has_int64_value()) {
+    if (option.has_null_value()) {
+      if (!ClearOption(sdl_type, sdl_name, option.option_name(), proto,
+                       error)) {
+        return false;
+      }
+    } else if (option.has_int64_value()) {
       if (!SetInt64Option(sdl_type, sdl_name, option.option_name(),
                           option.int64_value(), proto, error)) {
         return false;
@@ -5618,6 +5710,24 @@ absl::Status SchemaUpdaterImpl::ValidateAlterDatabaseOptions(
       }
       return error::DdlInvalidArgumentError(
           "score_version must be an integer or NULL.");
+    } else if (option_name == ddl::kInternalDefaultIsolationLevelOptionName) {
+      if (option.has_string_value() || option.has_null_value()) {
+        if (option.has_string_value() &&
+            !kValidIsolationLevels->contains(option.string_value())) {
+          return error::InvalidDefaultTxnIsolationOption(option.string_value());
+        }
+      } else {
+        return error::UnsupportedDefaultTxnIsolationOptionValues();
+      }
+    } else if (option_name == ddl::kDefaultReadLockModeOptionName) {
+      if (option.has_string_value() || option.has_null_value()) {
+        if (option.has_string_value() &&
+            !kValidReadLockModes->contains(option.string_value())) {
+          return error::InvalidDefaultReadLockModeOption(option.string_value());
+        }
+      } else {
+        return error::UnsupportedDefaultReadLockModeOptionValues();
+      }
     } else {
       return error::UnsupportedAlterDatabaseOption(option_name);
     }
@@ -5630,6 +5740,7 @@ absl::Status SchemaUpdaterImpl::RenameTo(
   GOOGLESQL_RETURN_IF_ERROR(global_names_.AddName("Table", rename_to.name()));
   global_names_.RemoveName(table->Name());
 
+  GOOGLESQL_RETURN_IF_ERROR(RenameTableInChangeStreams(table, rename_to.name()));
   const Table* updated_table = nullptr;
   GOOGLESQL_RETURN_IF_ERROR(AlterNode(table, [&](Table::Editor* editor) {
     editor->set_name(rename_to.name());
@@ -5657,12 +5768,28 @@ absl::Status SchemaUpdaterImpl::RenameTable(
     GOOGLESQL_RETURN_IF_ERROR(global_names_.AddName("Table", to_name));
     global_names_.RemoveName(from_name);
 
+    GOOGLESQL_RETURN_IF_ERROR(RenameTableInChangeStreams(from_table, to_name));
     const Table* updated_table = nullptr;
     GOOGLESQL_RETURN_IF_ERROR(AlterNode(from_table, [&](Table::Editor* editor) {
       editor->set_name(to_name);
       updated_table = editor->get();
       return absl::OkStatus();
     }));
+  }
+  return absl::OkStatus();
+}
+
+absl::Status SchemaUpdaterImpl::RenameTableInChangeStreams(
+    const Table* table, const std::string& new_table_name) {
+  const std::string old_table_name = table->Name();
+  for (const ChangeStream* change_stream : table->change_streams()) {
+    GOOGLESQL_RETURN_IF_ERROR(AlterNode<ChangeStream>(
+        change_stream,
+        [&old_table_name,
+         &new_table_name](ChangeStream::Editor* editor) -> absl::Status {
+          editor->rename_tracked_table(old_table_name, new_table_name);
+          return absl::OkStatus();
+        }));
   }
   return absl::OkStatus();
 }
@@ -5741,7 +5868,6 @@ absl::Status SchemaUpdaterImpl::AlterChangeStream(
     return error::ChangeStreamNotFound(
         alter_change_stream.change_stream_name());
   }
-  std::string change_stream_name = change_stream->Name();
   switch (alter_change_stream.alter_type_case()) {
     case ddl::AlterChangeStream::kSetForClause: {
       GOOGLESQL_RETURN_IF_ERROR(AlterChangeStreamForClause(
@@ -5947,10 +6073,16 @@ absl::Status SchemaUpdaterImpl::AlterTable(
       }
 
       if (new_column->is_trackable_by_change_stream()) {
-        // Add the newly added column to tracking objects map for each change
-        // stream implicitly/explicitly tracking the entire table this column
-        // belongs to
+        // Change streams tracking the whole table (`FOR ALL`, `FOR T`) pick up
+        // the newly added column: register the column on each such change
+        // stream, and each such change stream on the column.
+        std::vector<const ChangeStream*> whole_table_change_streams;
         for (const ChangeStream* change_stream : table->change_streams()) {
+          if (change_stream->TracksWholeTable(table->Name())) {
+            whole_table_change_streams.push_back(change_stream);
+          }
+        }
+        for (const ChangeStream* change_stream : whole_table_change_streams) {
           GOOGLESQL_RETURN_IF_ERROR(AlterNode<ChangeStream>(
               change_stream,
               [table, new_column](
@@ -5960,11 +6092,12 @@ absl::Status SchemaUpdaterImpl::AlterTable(
                 return absl::OkStatus();
               }));
         }
-        // Populate the list of change streams tracking this column
         GOOGLESQL_RETURN_IF_ERROR(AlterNode<Column>(
-            new_column, [table](Column::Editor* column_editor) -> absl::Status {
+            new_column,
+            [&whole_table_change_streams](
+                Column::Editor* column_editor) -> absl::Status {
               for (const ChangeStream* change_stream :
-                   table->change_streams()) {
+                   whole_table_change_streams) {
                 column_editor->add_change_stream(change_stream);
               }
               return absl::OkStatus();
@@ -6071,17 +6204,15 @@ absl::Status SchemaUpdaterImpl::AlterTable(
       if (column == nullptr) {
         return error::ColumnNotFound(table->Name(), alter_table.drop_column());
       }
-      if (!column->change_streams_explicitly_tracking_column().empty()) {
-        std::vector<std::string> change_stream_names_list;
-        for (const ChangeStream* const change_stream :
-             column->change_streams()) {
-          change_stream_names_list.push_back(change_stream->Name());
-        }
-        std::string change_stream_names =
-            absl::StrJoin(change_stream_names_list, ",");
+      // Only change streams that name the column in their FOR clause block
+      // dropping it; `FOR ALL` and whole-table change streams simply stop
+      // tracking the column.
+      std::vector<const ChangeStream*> explicit_change_streams =
+          column->change_streams_explicitly_tracking_column();
+      if (!explicit_change_streams.empty()) {
         return error::DropColumnWithChangeStream(
-            table->Name(), column->Name(), change_stream_names_list.size(),
-            change_stream_names);
+            table->Name(), column->Name(), explicit_change_streams.size(),
+            JoinChangeStreamNames(explicit_change_streams));
       }
       GOOGLESQL_RETURN_IF_ERROR(DropNode(column));
       if (column->is_identity_column()) {
@@ -6166,6 +6297,30 @@ absl::Status SchemaUpdaterImpl::AlterIndex(const ddl::AlterIndex& alter_index) {
 
   if (index == nullptr) {
     return error::IndexNotFound(alter_index.index_name());
+  }
+
+  if (index->is_vector_index()) {
+    ddl::AlterVectorIndex alter_vector_index;
+    alter_vector_index.set_index_name(alter_index.index_name());
+    switch (alter_index.alter_type_case()) {
+      case ddl::AlterIndex::kAddStoredColumn:
+        alter_vector_index.mutable_add_stored_column()
+            ->mutable_column()
+            ->set_name(alter_index.add_stored_column().column_name());
+        break;
+      case ddl::AlterIndex::kDropStoredColumn:
+        alter_vector_index.set_drop_stored_column(
+            alter_index.drop_stored_column());
+        break;
+      case ddl::AlterIndex::kSetOptions:
+        *alter_vector_index.mutable_set_options()->mutable_options() =
+            alter_index.set_options().options();
+        break;
+      default:
+        GOOGLESQL_RET_CHECK_FAIL() << "Invalid alter index type: "
+                         << absl::StrCat(alter_index);
+    }
+    return AlterVectorIndex(alter_vector_index);
   }
 
   const Table* indexed_table = index->indexed_table();
@@ -6323,7 +6478,16 @@ absl::Status SchemaUpdaterImpl::AlterVectorIndex(
       break;
     }
     case ddl::AlterVectorIndex::kSetOptions: {
-      return error::AlterVectorIndexSetOptionsUnsupported();
+      for (const auto& option : alter_index.set_options().options()) {
+        if (option.option_name() != ddl::kLocalityGroupOptionName) {
+          return error::AlterVectorIndexSetOptionsUnsupported();
+        }
+      }
+      GOOGLESQL_RETURN_IF_ERROR(AlterNode<Index>(
+          index, [this, &alter_index](Index::Editor* editor) -> absl::Status {
+            return SetIndexOptions(alter_index.set_options().options(), editor);
+          }));
+      break;
     }
     case ddl::AlterVectorIndex::kAlterStoredColumn: {
       return error::AlterVectorIndexStoredColumnUnsupported();
@@ -6628,22 +6792,12 @@ absl::Status SchemaUpdaterImpl::DropTable(const ddl::DropTable& drop_table) {
     }
     return error::TableNotFound(drop_table.table_name());
   }
-  if (!table->change_streams_explicitly_tracking_table().empty()) {
-    absl::Span<const ChangeStream* const>
-        change_streams_explicitly_tracking_table =
-            table->change_streams_explicitly_tracking_table();
-    std::string change_stream_names;
-    for (auto change_stream = change_streams_explicitly_tracking_table.begin();
-         change_stream != change_streams_explicitly_tracking_table.end();
-         ++change_stream) {
-      if (change_stream != change_streams_explicitly_tracking_table.begin()) {
-        change_stream_names += ',';
-      }
-      change_stream_names += (*change_stream)->Name();
-    }
+  std::vector<const ChangeStream*> explicit_change_streams =
+      table->change_streams_explicitly_tracking_table();
+  if (!explicit_change_streams.empty()) {
     return error::DropTableWithChangeStream(
-        table->Name(), change_streams_explicitly_tracking_table.size(),
-        change_stream_names);
+        table->Name(), explicit_change_streams.size(),
+        JoinChangeStreamNames(explicit_change_streams));
   }
 
   if (table->locality_group() != nullptr) {
@@ -6923,6 +7077,14 @@ absl::Status SchemaUpdaterImpl::DropVectorIndex(
   }
   if (!index->is_vector_index()) {
     return error::IndexNotFound(drop_vector_index.index_name());
+  }
+  if (index->locality_group() != nullptr) {
+    GOOGLESQL_RETURN_IF_ERROR(AlterNode<LocalityGroup>(
+        index->locality_group(),
+        [](LocalityGroup::Editor* editor) -> absl::Status {
+          editor->decrement_use_count();
+          return absl::OkStatus();
+        }));
   }
   return DropNode(index);
 }
@@ -7706,6 +7868,10 @@ absl::StatusOr<std::unique_ptr<ddl::DDLStatement>> ParseDDLByDialect(
         .enable_change_streams_allow_txn_exclusion_option = true,
         .enable_change_streams_if_not_exists = true,
         .enable_change_streams_partition_mode_option = true,
+        .enable_default_isolation_level_read_lock_mode =
+            EmulatorFeatureFlags::instance()
+                .flags()
+                .enable_default_isolation_level_read_lock_mode,
         .enable_data_placement = true,
         .enable_per_placement_routing_metadata = true,
         .enable_search_index =
@@ -7722,6 +7888,8 @@ absl::StatusOr<std::unique_ptr<ddl::DDLStatement>> ParseDDLByDialect(
                                    .flags()
                                    .enable_serial_auto_increment,
         .enable_uuid_type = true,
+        .enable_vector_index = true,
+        .enable_vector_index_rebuild = true,
         .enable_tables_without_primary_keys =
             EmulatorFeatureFlags::instance()
                 .flags()

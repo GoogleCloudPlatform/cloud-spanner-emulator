@@ -82,6 +82,7 @@ googlesql::LanguageOptions MakeGoogleSqlLanguageOptions() {
       googlesql::FEATURE_JSON_CONTAINS_FUNCTION,
       googlesql::FEATURE_JSON_MUTATOR_FUNCTIONS,
       googlesql::FEATURE_JSON_STRICT_NUMBER_PARSING,
+      googlesql::FEATURE_JSON_SUBFIELDS_WITH_SET,
       googlesql::FEATURE_JSON_VALUE_EXTRACTION_FUNCTIONS,
       googlesql::FEATURE_JSON_LAX_VALUE_EXTRACTION_FUNCTIONS,
       googlesql::FEATURE_DML_RETURNING,

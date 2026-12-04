@@ -18,6 +18,7 @@
 #define THIRD_PARTY_CLOUD_SPANNER_EMULATOR_FRONTEND_SERVER_ENV_H_
 
 #include <memory>
+#include <utility>
 
 #include "common/clock.h"
 #include "frontend/collections/database_manager.h"

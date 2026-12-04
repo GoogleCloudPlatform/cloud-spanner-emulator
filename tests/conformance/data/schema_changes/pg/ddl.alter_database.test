@@ -1,0 +1,33 @@
+# Test cases for PostgreSQL default transaction isolation and read lock mode database options.
+ALTER DATABASE db SET default_transaction_isolation = 'repeatable read';
+--
+ALTER DATABASE db SET default_transaction_isolation = 'repeatable read';
+==
+ALTER DATABASE db SET spanner.default_read_lock_mode = 'optimistic';
+--
+ALTER DATABASE db SET "spanner.default_read_lock_mode" = 'optimistic';
+==
+ALTER DATABASE db SET default_transaction_isolation = 'serializable';
+--
+ALTER DATABASE db SET default_transaction_isolation = 'serializable';
+==
+ALTER DATABASE db SET spanner.default_read_lock_mode = 'pessimistic';
+--
+ALTER DATABASE db SET "spanner.default_read_lock_mode" = 'pessimistic';
+==
+ALTER DATABASE db SET default_transaction_isolation = 'REPEATABLE READ';
+--
+ALTER DATABASE db SET default_transaction_isolation = 'repeatable read';
+==
+ALTER DATABASE db SET spanner.default_read_lock_mode = 'Optimistic';
+--
+ALTER DATABASE db SET "spanner.default_read_lock_mode" = 'optimistic';
+==
+ALTER DATABASE db SET default_transaction_isolation = 'invalid';
+--
+ERROR: Database has invalid default_transaction_isolation option: invalid. Invalid transaction isolation value. Valid values are 'serializable' and 'repeatable read'.
+==
+ALTER DATABASE db SET spanner.default_read_lock_mode = 'invalid';
+--
+ERROR: Database has invalid default_read_lock_mode option: invalid. Invalid read lock mode value. Valid values are 'pessimistic' and 'optimistic'.
+==

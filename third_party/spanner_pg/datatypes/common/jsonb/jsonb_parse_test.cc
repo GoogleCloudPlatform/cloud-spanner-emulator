@@ -73,7 +73,6 @@ const googlesql_base::NoDestructor<std::string> kMaxValuePGJSONBString(
            std::string(kMaxPGJSONBNumericFractionalDigits, '9')));
 
 absl::StatusOr<std::string> ReadJsonFile(std::string path) {
-  std::string jsonb;
   const auto file_path = google::spanner::emulator::test::GetTestFileDir(path);
   std::ifstream file_content_stream(file_path.c_str());
   if (!file_content_stream) {

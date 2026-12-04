@@ -957,6 +957,12 @@ group {
     name: "TooManyArguments"
     pg_message_id: "cannot pass more than %d argument to a function"
   }
+
+  message {
+    name: "FunctionsCannotHaveMoreThanMaxArgs"
+    format: "functions cannot have more than $max_args_string arguments"
+    canonical_code: INVALID_ARGUMENT
+  }
 }
 
 # This is for elog.
@@ -1043,6 +1049,15 @@ group {
   message {
     name: "ParseAggregateGroupingError"
     pg_message_id: "%s"
+  }
+}
+
+group {
+  code: "QUERY_CANCELED"
+
+  message {
+    name: "CancelingStatementDueToUserRequest"
+    pg_message_id: "canceling statement due to user request"
   }
 }
 
@@ -1191,6 +1206,15 @@ group {
   message {
     name: "EmptyArray"
     pg_message_id: "cannot determine type of empty array"
+  }
+}
+
+group {
+  code: "QUERY_CANCELED"
+
+  message {
+    name: "TestErrorMessage"
+    pg_message_id: "test error message"
   }
 }
 

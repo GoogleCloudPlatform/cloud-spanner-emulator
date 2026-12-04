@@ -432,6 +432,94 @@ TEST_P(SchemaUpdaterTest, LocalityGroupNotFound) {
       StatusIs(error::LocalityGroupNotFound("lg")));
 }
 
+TEST_P(SchemaUpdaterTest, DropColumnAndResetLocalityGroup) {
+  std::unique_ptr<const Schema> schema;
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema,
+                         CreateSchema({R"sql(CREATE LOCALITY GROUP lg)sql",
+                                       R"sql(
+        CREATE TABLE t (
+          k1 bigint PRIMARY KEY,
+          c1 varchar(100) LOCALITY GROUP lg,
+          c2 varchar(100) LOCALITY GROUP lg
+        ) LOCALITY GROUP lg
+      )sql"},
+                                      /*proto_descriptor_bytes=*/"",
+                                      /*dialect=*/POSTGRESQL,
+                                      /*use_gsql_to_pg_translation=*/false));
+  } else {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema,
+                         CreateSchema({R"sql(CREATE LOCALITY GROUP lg)sql",
+                                       R"sql(
+        CREATE TABLE t (
+          k1 INT64,
+          c1 STRING(100) OPTIONS (locality_group = 'lg'),
+          c2 STRING(100) OPTIONS (locality_group = 'lg'),
+        ) PRIMARY KEY (k1), OPTIONS (locality_group = 'lg')
+      )sql"}));
+  }
+
+  EXPECT_EQ(schema->FindLocalityGroup("lg")->use_count(), 3);
+
+  // Drop column c1 assigned to lg; verifies DeleteNode succeeds and decrements
+  // use_count.
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        schema,
+        UpdateSchema(schema.get(), {R"sql(ALTER TABLE t DROP COLUMN c1)sql"},
+                     /*proto_descriptor_bytes=*/"",
+                     /*dialect=*/POSTGRESQL,
+                     /*use_gsql_to_pg_translation=*/false));
+  } else {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        schema,
+        UpdateSchema(schema.get(), {R"sql(ALTER TABLE t DROP COLUMN c1)sql"}));
+  }
+  EXPECT_EQ(schema->FindLocalityGroup("lg")->use_count(), 2);
+
+  // Reset column c2 locality group and table t locality group; verifies
+  // clear_locality_group() and decremented use_count.
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        schema,
+        UpdateSchema(
+            schema.get(),
+            {R"sql(ALTER TABLE t ALTER COLUMN c2 SET LOCALITY GROUP NULL)sql",
+             R"sql(ALTER TABLE t SET LOCALITY GROUP NULL)sql"},
+            /*proto_descriptor_bytes=*/"",
+            /*dialect=*/POSTGRESQL,
+            /*use_gsql_to_pg_translation=*/false));
+  } else {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        schema,
+        UpdateSchema(
+            schema.get(),
+            {R"sql(ALTER TABLE t ALTER COLUMN c2 SET OPTIONS (locality_group = NULL))sql",
+             R"sql(ALTER TABLE t SET OPTIONS (locality_group = NULL))sql"}));
+  }
+
+  const Table* table = schema->FindTable("t");
+  ASSERT_NE(table, nullptr);
+  EXPECT_EQ(table->locality_group(), nullptr);
+  const Column* c2 = table->FindColumn("c2");
+  ASSERT_NE(c2, nullptr);
+  EXPECT_EQ(c2->locality_group(), nullptr);
+  EXPECT_EQ(schema->FindLocalityGroup("lg")->use_count(), 0);
+
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        schema, UpdateSchema(schema.get(), {R"sql(DROP LOCALITY GROUP lg)sql"},
+                             /*proto_descriptor_bytes=*/"",
+                             /*dialect=*/POSTGRESQL,
+                             /*use_gsql_to_pg_translation=*/false));
+  } else {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        schema,
+        UpdateSchema(schema.get(), {R"sql(DROP LOCALITY GROUP lg)sql"}));
+  }
+  EXPECT_EQ(schema->FindLocalityGroup("lg"), nullptr);
+}
+
 }  // namespace
 }  // namespace test
 }  // namespace backend

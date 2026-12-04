@@ -2213,6 +2213,7 @@ TEST_P(InformationSchemaTest, DefaultTables) {
       {"BASE TABLE", "no_action_child", "base", "COMMITTED", "NO ACTION", "IN PARENT", Ns()}, // NOLINT
       {"BASE TABLE", "npi_child", "base", "COMMITTED", Ns(), "IN", Ns()},
       {"BASE TABLE", "row_deletion_policy", Ns(), "COMMITTED", Ns(), Ns(), expected_interval}, // NOLINT
+      {"BASE TABLE", "vector_table", Ns(), "COMMITTED", Ns(), Ns(), Ns()}, // NOLINT
     });
     // clang-format on
   }
@@ -2390,7 +2391,7 @@ TEST_P(InformationSchemaTest, PGDefaultColumns) {
         information_schema.columns AS t
       where
         t.table_schema = 'public'
-        and t.table_name = any (array['base', 'base_view'])
+        and t.table_name = any (array['base', 'base_view', 'vector_table'])
       order by
         t.table_name,
         t.ordinal_position
@@ -2425,6 +2426,8 @@ TEST_P(InformationSchemaTest, PGDefaultColumns) {
     {"public", "base", "on_update_col", 25, "spanner.pending_commit_timestamp()", "spanner.commit_timestamp", "YES", "spanner.commit_timestamp", "NEVER", Ns(), Ns(), "COMMITTED", Ni(), Ni(), Ni(), Ni()},  // NOLINT
     {"public", "base", "str_value_tokens", 26, Ns(), "spanner.tokenlist", "YES", "spanner.tokenlist", "ALWAYS", "spanner.token(str_value)", "YES", "COMMITTED", Ni(), Ni(), Ni(), Ni()},  // NOLINT
     {"public", "base_view", "key1", 1, Ns(), "bigint", "YES", "bigint", "NEVER", Ns(), Ns(), "COMMITTED", Ni(), 64, 2, 0},  // NOLINT
+    {"public", "vector_table", "id", 1, Ns(), "bigint", "NO", "bigint", "NEVER", Ns(), Ns(), "COMMITTED", Ni(), 64, 2, 0},  // NOLINT
+    {"public", "vector_table", "embedding", 2, Ns(), "ARRAY", "YES", "real[] vector length 2", "NEVER", Ns(), Ns(), "COMMITTED", Ni(), Ni(), Ni(), Ni()},  // NOLINT
   });
   // clang-format on
   EXPECT_THAT(results, IsOkAndHoldsRows(expected));
@@ -2534,6 +2537,8 @@ TEST_P(InformationSchemaTest, DefaultIndexes) {
       {TableCatalogForDialect(), "public", "no_action_child", "no_action_child_by_value", "INDEX", "", "NO", "NO", "READ_WRITE", "NO", Nvs(), Nvs()},  // NOLINT
       {TableCatalogForDialect(), "public", "npi_child", "PRIMARY_KEY", "PRIMARY_KEY", "", "YES", "NO", Ns(), "NO", Nvs(), Nvs()},  // NOLINT
       {TableCatalogForDialect(), "public", "row_deletion_policy", "PRIMARY_KEY", "PRIMARY_KEY", "", "YES", "NO", Ns(), "NO", Nvs(), Nvs()},  // NOLINT
+      {TableCatalogForDialect(), "public", "vector_table", "PRIMARY_KEY", "PRIMARY_KEY", "", "YES", "NO", Ns(), "NO", Nvs(), Nvs()},  // NOLINT
+      {TableCatalogForDialect(), "public", "vector_table", "vec_index", "ScaNN", "", "NO", "NO", "READ_WRITE", "NO", Nvs(), Nvs()},  // NOLINT
     });
     // clang-format on
     // Remove the table_catalog column from the expected results since we don't
@@ -2677,6 +2682,8 @@ TEST_P(InformationSchemaTest, DefaultIndexColumns) {
       {TableCatalogForDialect(), "public", "npi_child", "PRIMARY_KEY", "key2", 2, "ASC", "NO", "character varying(256)"},  // NOLINT
       {TableCatalogForDialect(), "public", "npi_child", "PRIMARY_KEY", "child_key", 3, "ASC", "NO", "boolean"},  // NOLINT
       {TableCatalogForDialect(), "public", "row_deletion_policy", "PRIMARY_KEY", "key", 1, "ASC", "NO", "bigint"},  // NOLINT
+      {TableCatalogForDialect(), "public", "vector_table", "PRIMARY_KEY", "id", 1, "ASC", "NO", "bigint"},  // NOLINT
+      {TableCatalogForDialect(), "public", "vector_table", "vec_index", "embedding", 1, Ns(), "NO", "real[] vector length 2"},  // NOLINT
     });
     // clang-format on
     // Remove the table_catalog column from the expected results since we don't
@@ -2767,7 +2774,7 @@ TEST_P(InformationSchemaTest, NamedSchemaIndexColumns) {
 }
 
 TEST_P(InformationSchemaTest, DefaultDatabaseOptions) {
-  std::string query = R"(
+  auto results = Query(R"(
       select
         t.option_name,
         t.option_type,
@@ -2778,13 +2785,12 @@ TEST_P(InformationSchemaTest, DefaultDatabaseOptions) {
         t.option_name = 'columnar_policy' OR
         t.option_name = 'database_dialect' OR
         t.option_name = 'default_sequence_kind' OR
-        t.option_name = 'version_retention_period'
-)";
-  absl::StrAppend(&query, R"(
+        t.option_name = 'version_retention_period' OR
+        t.option_name = 'default_transaction_isolation' OR
+        t.option_name = 'default_read_lock_mode'
       order by
         t.option_name
     )");
-  auto results = Query(query);
   LogResults(results);
   std::string type =
       (GetParam() == POSTGRESQL) ? "character varying" : "STRING";
@@ -2792,7 +2798,9 @@ TEST_P(InformationSchemaTest, DefaultDatabaseOptions) {
   auto expected = std::vector<ValueRow>({
     {"columnar_policy", type, "enabled"},  // NOLINT
     {"database_dialect", type, database_api::DatabaseDialect_Name(GetParam())},  // NOLINT
+    {"default_read_lock_mode", type, "optimistic"},  // NOLINT
     {"default_sequence_kind", type, "bit_reversed_positive"},  // NOLINT
+    {"default_transaction_isolation", type, "repeatable read"},  // NOLINT
     {"version_retention_period", type, "2h"},  // NOLINT
   });
   // clang-format on
@@ -2937,6 +2945,7 @@ TEST_P(InformationSchemaTest, DefaultTableConstraints) {
       {"public", "CK_IS_NOT_NULL_npi_child_key1", "public", "npi_child", "CHECK", "NO", "NO", "YES"},  // NOLINT
       {"public", "CK_IS_NOT_NULL_npi_child_key2", "public", "npi_child", "CHECK", "NO", "NO", "YES"},  // NOLINT
       {"public", "CK_IS_NOT_NULL_row_deletion_policy_key", "public", "row_deletion_policy", "CHECK", "NO", "NO", "YES"},  // NOLINT
+      {"public", "CK_IS_NOT_NULL_vector_table_id", "public", "vector_table", "CHECK", "NO", "NO", "YES"},  // NOLINT
       {"public", "CK_base_\\w{16}_1", "public", "base", "CHECK", "NO", "NO", "YES"},  // NOLINT
       {"public", "IDX_cascade_child_child_key_value1_U_\\w{16}", "public", "cascade_child", "UNIQUE", "NO", "NO", "YES"},  // NOLINT
       {"public", "PK_base", "public", "base", "PRIMARY KEY", "NO", "NO", "YES"},  // NOLINT
@@ -2945,6 +2954,7 @@ TEST_P(InformationSchemaTest, DefaultTableConstraints) {
       {"public", "PK_no_action_child", "public", "no_action_child", "PRIMARY KEY", "NO", "NO", "YES"},  // NOLINT
       {"public", "PK_npi_child", "public", "npi_child", "PRIMARY KEY", "NO", "NO", "YES"},  // NOLINT
       {"public", "PK_row_deletion_policy", "public", "row_deletion_policy", "PRIMARY KEY", "NO", "NO", "YES"},  // NOLINT
+      {"public", "PK_vector_table", "public", "vector_table", "PRIMARY KEY", "NO", "NO", "YES"},  // NOLINT
       {"public", "check_constraint_name", "public", "base", "CHECK", "NO", "NO", "YES"},  // NOLINT
       {"public", "fk_base_cascade_child", "public", "base", "FOREIGN KEY", "NO", "NO", "YES"},  // NOLINT
     });
@@ -3087,6 +3097,7 @@ TEST_P(InformationSchemaTest, DefaultConstraintTableUsage) {
       {schema, "no_action_child", schema, "PK_no_action_child"},  // NOLINT
       {schema, "npi_child", schema, "PK_npi_child"},  // NOLINT
       {schema, "row_deletion_policy", schema, "PK_row_deletion_policy"},  // NOLINT
+      {schema, "vector_table", schema, "PK_vector_table"},  // NOLINT
     });
     // clang-format on
     EXPECT_THAT(results, IsOkAndHoldsRows(expected));
@@ -3359,6 +3370,7 @@ TEST_P(InformationSchemaTest, DefaultKeyColumnUsage) {
       {schema, "PK_npi_child", schema, "npi_child", "key2", 2, Ni()},  // NOLINT
       {schema, "PK_npi_child", schema, "npi_child", "child_key", 3, Ni()},  // NOLINT
       {schema, "PK_row_deletion_policy", schema, "row_deletion_policy", "key", 1, Ni()},  // NOLINT
+      {schema, "PK_vector_table", schema, "vector_table", "id", 1, Ni()},  // NOLINT
       {schema, "fk_base_cascade_child", schema, "base", "bool_value", 1, 1},  // NOLINT
       {schema, "fk_base_cascade_child", schema, "base", "key2", 2, 2},  // NOLINT
     });
@@ -3522,6 +3534,8 @@ TEST_P(InformationSchemaTest, DefaultConstraintColumnUsage) {
       {schema, "npi_child", "key2", schema, "PK_npi_child"},  // NOLINT
       {schema, "row_deletion_policy", "key", schema, "CK_IS_NOT_NULL_row_deletion_policy_key"},  // NOLINT
       {schema, "row_deletion_policy", "key", schema, "PK_row_deletion_policy"},  // NOLINT
+      {schema, "vector_table", "id", schema, "CK_IS_NOT_NULL_vector_table_id"},  // NOLINT
+      {schema, "vector_table", "id", schema, "PK_vector_table"},  // NOLINT
     });
     // clang-format on
     EXPECT_THAT(results, IsOkAndHoldsRows(expected));
@@ -3742,6 +3756,7 @@ TEST_P(InformationSchemaTest, DefaultCheckConstraints) {
       {TableCatalogForDialect(), "public", "CK_IS_NOT_NULL_npi_child_key1", "key1 IS NOT NULL", "COMMITTED"},  // NOLINT
       {TableCatalogForDialect(), "public", "CK_IS_NOT_NULL_npi_child_key2", "key2 IS NOT NULL", "COMMITTED"},  // NOLINT
       {TableCatalogForDialect(), "public", "CK_IS_NOT_NULL_row_deletion_policy_key", "key IS NOT NULL", "COMMITTED"},  // NOLINT
+      {TableCatalogForDialect(), "public", "CK_IS_NOT_NULL_vector_table_id", "id IS NOT NULL", "COMMITTED"},  // NOLINT
       {TableCatalogForDialect(), "public", "CK_base_\\w{16}_1", "(int_value > '0'::bigint)", "COMMITTED"},  // NOLINT
       {TableCatalogForDialect(), "public", "check_constraint_name", "(int_value > '0'::bigint)", "COMMITTED"},  // NOLINT
     });
@@ -4162,6 +4177,56 @@ TEST_P(InformationSchemaTest, DefaultChangeStreamsOptions) {
   }
 }
 
+TEST_P(InformationSchemaTest, ChangeStreamOptionsAfterAlter) {
+  const bool is_pg = GetParam() == POSTGRESQL;
+  GOOGLESQL_ASSERT_OK(UpdateSchema(
+      {is_pg ? "CREATE CHANGE STREAM altered_stream WITH ("
+               "retention_period = '7d', value_capture_type = 'NEW_ROW', "
+               "exclude_insert = true, exclude_update = false, "
+               "exclude_ttl_deletes = false, allow_txn_exclusion = true)"
+             : "CREATE CHANGE STREAM altered_stream OPTIONS ("
+               "retention_period = '7d', value_capture_type = 'NEW_ROW', "
+               "exclude_insert = true, exclude_update = false, "
+               "exclude_ttl_deletes = false, allow_txn_exclusion = true)"}));
+  GOOGLESQL_ASSERT_OK(
+      UpdateSchema({is_pg ? "ALTER CHANGE STREAM altered_stream SET ("
+                            "retention_period = '36h', exclude_delete = true, "
+                            "allow_txn_exclusion = false)"
+                          : "ALTER CHANGE STREAM altered_stream SET OPTIONS ("
+                            "retention_period = '36h', exclude_delete = true, "
+                            "allow_txn_exclusion = false)"}));
+  GOOGLESQL_ASSERT_OK(UpdateSchema(
+      {is_pg ? "ALTER CHANGE STREAM altered_stream SET ("
+               "value_capture_type = NULL, exclude_insert = NULL)"
+             : "ALTER CHANGE STREAM altered_stream SET OPTIONS ("
+               "value_capture_type = NULL, exclude_insert = NULL)"}));
+
+  auto results = Query(R"(
+      select
+        t.change_stream_name,
+        t.option_name,
+        t.option_type,
+        t.option_value
+      from
+        information_schema.change_stream_options AS t
+      where
+        t.change_stream_name = 'altered_stream'
+      order by
+        t.option_name
+    )");
+  LogResults(results);
+  const std::string string_type = is_pg ? "character varying" : "STRING";
+  const std::string bool_type = is_pg ? "boolean" : "BOOL";
+  auto expected = std::vector<ValueRow>({
+      {"altered_stream", "allow_txn_exclusion", bool_type, "FALSE"},
+      {"altered_stream", "exclude_delete", bool_type, "TRUE"},
+      {"altered_stream", "exclude_ttl_deletes", bool_type, "FALSE"},
+      {"altered_stream", "exclude_update", bool_type, "FALSE"},
+      {"altered_stream", "retention_period", string_type, "36h"},
+  });
+  EXPECT_THAT(results, IsOkAndHoldsRows(expected));
+}
+
 TEST_P(InformationSchemaTest, DefaultChangeStreamColumns) {
   auto results = Query(absl::Substitute(
       R"(
@@ -4496,27 +4561,79 @@ TEST_P(SequenceInformationSchemaTest, SequenceOptionsTable) {
 }
 
 TEST_P(InformationSchemaTest, VectorIndex) {
-  if (GetParam() != database_api::DatabaseDialect::GOOGLE_STANDARD_SQL) {
-    return;
+  std::string expected_index_type =
+      (GetParam() == POSTGRESQL) ? "ScaNN" : "VECTOR";
+  std::string expected_spanner_type = (GetParam() == POSTGRESQL)
+                                          ? "real[] vector length 2"
+                                          : "ARRAY<FLOAT32>(vector_length=>2)";
+
+  EXPECT_THAT(Query(R"sql(
+      SELECT index_name, index_type
+      FROM information_schema.indexes
+      WHERE index_name = 'vec_index'
+    )sql"),
+              IsOkAndHoldsRows({{"vec_index", expected_index_type}}));
+
+  EXPECT_THAT(Query(R"sql(
+      SELECT spanner_type
+      FROM information_schema.columns
+      WHERE table_name = 'vector_table' AND column_name = 'embedding'
+    )sql"),
+              IsOkAndHoldsRows({{expected_spanner_type}}));
+}
+
+TEST_P(InformationSchemaTest, VectorIndexInformationSchemaPG) {
+  if (GetParam() != POSTGRESQL) {
+    GTEST_SKIP();
   }
 
-  // Check that the index type is 'VECTOR' in INFORMATION_SCHEMA.INDEXES.
-  // Currently expectation is it might be 'INDEX' until we fix it.
-  // exact expectation:
-  // INDEX_NAME: vec_index, INDEX_TYPE: VECTOR
-  EXPECT_THAT(Query(R"sql(
-      SELECT INDEX_NAME, INDEX_TYPE
-      FROM INFORMATION_SCHEMA.INDEXES
-      WHERE INDEX_NAME = 'vec_index'
+  GOOGLESQL_ASSERT_OK(UpdateSchema({
+      R"sql(
+      CREATE TABLE vec_items (
+        id bigint PRIMARY KEY,
+        title varchar(100),
+        tag bigint NOT NULL,
+        emb_f32 real[] vector length 4,
+        emb_f64 double precision[] vector length 4 NOT NULL
+      )
+    )sql",
+      R"sql(
+      CREATE INDEX pg_vec_idx ON vec_items USING ScaNN (emb_f32)
+        INCLUDE (title, tag)
+        WITH (num_leaves = 2, tree_depth = 2, distance_type = 'cosine')
+        WHERE emb_f32 IS NOT NULL
+    )sql"}));
+
+  EXPECT_THAT(
+      Query(R"sql(
+      SELECT column_name, data_type, is_nullable, spanner_type
+      FROM information_schema.columns
+      WHERE table_name = 'vec_items' AND column_name IN ('emb_f32', 'emb_f64')
+      ORDER BY ordinal_position
     )sql"),
-              IsOkAndHoldsRows({{"vec_index", "VECTOR"}}));
+      IsOkAndHoldsRows(
+          {{"emb_f32", "ARRAY", "YES", "real[] vector length 4"},
+           {"emb_f64", "ARRAY", "NO", "double precision[] vector length 4"}}));
 
   EXPECT_THAT(Query(R"sql(
-      SELECT SPANNER_TYPE
-      FROM INFORMATION_SCHEMA.COLUMNS
-      WHERE TABLE_NAME = 'vector_table' AND COLUMN_NAME = 'embedding'
+      SELECT index_name, index_type, is_unique, is_null_filtered, index_state, filter
+      FROM information_schema.indexes
+      WHERE table_name = 'vec_items' AND index_name = 'pg_vec_idx'
     )sql"),
-              IsOkAndHoldsRows({{"ARRAY<FLOAT32>(vector_length=>2)"}}));
+              IsOkAndHoldsRows({{"pg_vec_idx", "ScaNN", "NO", "NO",
+                                 "READ_WRITE", "emb_f32 IS NOT NULL"}}));
+
+  EXPECT_THAT(
+      Query(R"sql(
+      SELECT index_type, column_name, ordinal_position, column_ordering, is_nullable, spanner_type
+      FROM information_schema.index_columns
+      WHERE table_name = 'vec_items' AND index_name = 'pg_vec_idx'
+      ORDER BY ordinal_position NULLS FIRST, column_name
+    )sql"),
+      IsOkAndHoldsRows(
+          {{"ScaNN", "tag", Ni(), Ns(), "NO", "bigint"},
+           {"ScaNN", "title", Ni(), Ns(), "YES", "character varying(100)"},
+           {"ScaNN", "emb_f32", 1, Ns(), "NO", "real[] vector length 4"}}));
 }
 
 TEST_P(InformationSchemaTest, IndexesFilter) {

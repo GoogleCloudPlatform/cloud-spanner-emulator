@@ -31,12 +31,15 @@
 
 #include "third_party/spanner_pg/datatypes/extended/pg_jsonb_type.h"
 
+#include <compare>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "google/spanner/v1/type.pb.h"
+#include "absl/log/absl_log.h"
 #include "googlesql/public/language_options.h"
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/strings.h"
@@ -64,6 +67,17 @@
 #include "googlesql/base/status_builder.h"
 #include "googlesql/base/status_macros.h"
 
+namespace {
+constexpr absl::string_view kNestedMemoryReservationHoldersError =
+    "Nesting MemoryReservationHolders is not supported";
+
+template <typename F>
+auto WithFlat(const absl::Cord& c, F f) {
+  if (auto flat = c.TryFlat()) return f(*flat);
+  return f(absl::string_view(std::string(c)));
+}
+}  // namespace
+
 namespace postgres_translator::spangres {
 namespace datatypes {
 
@@ -77,11 +91,35 @@ using TypeProto = ::googlesql::TypeProto;
 using ValueContent = ::googlesql::ValueContent;
 using ValueProto = ::googlesql::ValueProto;
 using postgres_translator::spangres::datatypes::common::jsonb::ParseJsonb;
+using postgres_translator::spangres::datatypes::common::jsonb::PgJsonbValue;
+using postgres_translator::spangres::datatypes::common::jsonb::TreeNode;
 using TypeAnnotationCode = ::google::spanner::v1::TypeAnnotationCode;
 
 using absl::StrAppend;
 using absl::StrCat;
 using googlesql_base::refcount::CompactReferenceCounted;
+
+namespace {
+
+absl::StatusOr<std::unique_ptr<postgres_translator::interfaces::PGArena>>
+CreatePgArenaIfNeeded() {
+  auto arena = postgres_translator::interfaces::CreatePGArena(nullptr);
+  if (!arena.ok() &&
+      arena.status().message() == kNestedMemoryReservationHoldersError) {
+    return nullptr;
+  }
+  return arena;
+}
+
+absl::StatusOr<PgJsonbValue> ParsePgJsonbCord(
+    const absl::Cord& cord, std::vector<std::unique_ptr<TreeNode>>* nodes) {
+  return WithFlat(
+      cord, [&](absl::string_view sv) -> absl::StatusOr<PgJsonbValue> {
+        return PgJsonbValue::Parse(sv, nodes);
+      });
+}
+
+}  // namespace
 
 // PgJsonbRef is ref counted wrapper around an normalized pg_jsonb value
 class PgJsonbRef final : public CompactReferenceCounted<PgJsonbRef> {
@@ -109,10 +147,10 @@ class PgJsonbType : public SpannerExtendedType {
 
   bool SupportsOrdering(const LanguageOptions& unused,
                         std::string* unused_type_description) const override {
-    return false;
+    return true;
   }
 
-  bool SupportsEquality() const override { return false; }
+  bool SupportsEquality() const override { return true; }
 
   bool SupportsEquality(const LanguageOptions& unused) const override {
     return SupportsEquality();
@@ -157,13 +195,21 @@ class PgJsonbType : public SpannerExtendedType {
   }
 
  private:
+  bool SupportsGroupingImpl(const LanguageOptions& language_options,
+                            const Type** no_grouping_type) const override {
+    if (no_grouping_type != nullptr) {
+      *no_grouping_type = nullptr;
+    }
+    return true;
+  }
+
   bool SupportsPartitioningImpl(
       const LanguageOptions& language_options,
       const Type** no_partitioning_type) const override {
     if (no_partitioning_type != nullptr) {
-      *no_partitioning_type = this;
+      *no_partitioning_type = nullptr;
     }
-    return false;
+    return true;
   }
 
   bool EqualsForSameKind(const Type* that, bool equivalent) const override {
@@ -186,18 +232,55 @@ class PgJsonbType : public SpannerExtendedType {
     value.GetAs<CompactReferenceCounted<PgJsonbRef>*>()->Unref();
   }
 
+  // Compares two normalized PG.JSONB values following PostgreSQL
+  // `compareJsonbContainers` rules. Returns an error if the PG memory context
+  // arena can't be set up or if a value can't be parsed.
+  absl::StatusOr<std::partial_ordering> CompareValueContent(
+      const ValueContent& x, const ValueContent& y) const {
+    const absl::Cord& x_cord = x.GetAs<PgJsonbRef*>()->value();
+    const absl::Cord& y_cord = y.GetAs<PgJsonbRef*>()->value();
+    if (x_cord.Compare(y_cord) == 0) {
+      return std::partial_ordering::equivalent;
+    }
+
+    // Set up the memory context arena, which is required when ordering numeric
+    // values. If the arena setup fails and it isn't because the arena has
+    // already been set up, return the error. `arena` must stay alive until the
+    // comparison below is done.
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        std::unique_ptr<postgres_translator::interfaces::PGArena> arena,
+        CreatePgArenaIfNeeded());
+
+    std::vector<std::unique_ptr<TreeNode>> x_nodes;
+    std::vector<std::unique_ptr<TreeNode>> y_nodes;
+    GOOGLESQL_ASSIGN_OR_RETURN(PgJsonbValue x_jsonb, ParsePgJsonbCord(x_cord, &x_nodes));
+    GOOGLESQL_ASSIGN_OR_RETURN(PgJsonbValue y_jsonb, ParsePgJsonbCord(y_cord, &y_nodes));
+    return x_jsonb <=> y_jsonb;
+  }
+
   bool ValueContentEquals(
       const ValueContent& x, const ValueContent& y,
       const googlesql::ValueEqualityCheckOptions& options) const override {
-    return x.GetAs<PgJsonbRef*>()->value().Compare(
-               y.GetAs<PgJsonbRef*>()->value()) == 0;
+    absl::StatusOr<std::partial_ordering> comparison_result =
+        CompareValueContent(x, y);
+    if (!comparison_result.ok()) {
+      ABSL_LOG(ERROR) << "PG.JSONB Comparison failed. Status: "
+                            << comparison_result.status();
+      return false;
+    }
+    return std::is_eq(*comparison_result);
   }
 
   bool ValueContentLess(const ValueContent& x, const ValueContent& y,
                         const Type* other_type) const override {
-    ABSL_LOG(FATAL) << ShortTypeName(/*unused=*/googlesql::PRODUCT_EXTERNAL)
-               << " does not support comparisons.";
-    return false;
+    absl::StatusOr<std::partial_ordering> comparison_result =
+        CompareValueContent(x, y);
+    if (!comparison_result.ok()) {
+      ABSL_LOG(ERROR) << "PG.JSONB Comparison failed. Status: "
+                            << comparison_result.status();
+      return false;
+    }
+    return std::is_lt(*comparison_result);
   }
 
   uint64_t GetValueContentExternallyAllocatedByteSize(
@@ -207,8 +290,20 @@ class PgJsonbType : public SpannerExtendedType {
 
   absl::HashState HashValueContent(const ValueContent& value,
                                    absl::HashState state) const override {
-    return absl::HashState::combine(std::move(state),
-                                    value.GetAs<PgJsonbRef*>()->value());
+    const absl::Cord& cord = value.GetAs<PgJsonbRef*>()->value();
+
+    auto arena = CreatePgArenaIfNeeded();
+    if (!arena.ok()) {
+      return absl::HashState::combine(std::move(state), cord);
+    }
+
+    std::vector<std::unique_ptr<TreeNode>> nodes;
+    absl::StatusOr<PgJsonbValue> jsonb = ParsePgJsonbCord(cord, &nodes);
+    if (!jsonb.ok()) {
+      return absl::HashState::combine(std::move(state), cord);
+    }
+
+    return jsonb->HashValue(std::move(state));
   }
 
   std::string FormatValueContent(

@@ -60,6 +60,7 @@ class ForeignKeyActionTest : public test::ActionsTest {
   ForeignKeyActionTest()
       : flag_setter_({
             .enable_fk_delete_cascade_action = true,
+            .enable_fk_delete_set_null_action = true,
         }) {}
 
  protected:
@@ -605,6 +606,218 @@ TEST_F(ForeignKeyActionTest, ReferencedPKPOutOfOrder_ReferencingNone) {
   EXPECT_THAT(effects_buffer()->ops_queue()->front(),
               testing::VariantWith<DeleteOp>(DeleteOp{
                   referencing_table_, Key({Int64(10), Int64(1), Int64(2)})}));
+}
+
+TEST_F(ForeignKeyActionTest, ReferencedPK_ReferencingNonPK_SetNull) {
+  const std::vector<std::string> schema = {
+      R"(
+          CREATE TABLE Referenced (
+            referenced_pk INT64 NOT NULL,
+            referenced_val INT64,
+          ) PRIMARY KEY (referenced_pk)
+        )",
+      R"(
+          CREATE TABLE Referencing (
+            referencing_pk INT64 NOT NULL,
+            referencing_val INT64,
+            CONSTRAINT C FOREIGN KEY (referencing_val)
+              REFERENCES Referenced (referenced_pk)
+              ON DELETE SET NULL
+          ) PRIMARY KEY (referencing_pk)
+        )"};
+  Init(schema);
+
+  // Add row in base table & index.
+  GOOGLESQL_ASSERT_OK(store()->Insert(referenced_table_, Key({Int64(1)}),
+                            referenced_columns_, {Int64(1), Int64(10)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(referencing_table_, Key({Int64(50)}),
+                            referencing_columns_, {Int64(50), Int64(1)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(foreign_key_->referencing_data_table(),
+                            Key({Int64(1), Int64(50)}),
+                            foreign_key_->referencing_data_table()->columns(),
+                            {Int64(1), Int64(50)}));
+
+  // Delete base table entry.
+  GOOGLESQL_EXPECT_OK(
+      effector_->Effect(ctx(), Delete(referenced_table_, Key({Int64(1)}))));
+  // Verify foreign key delete set null to referencing table is added to the
+  // transaction buffer.
+  ASSERT_EQ(effects_buffer()->ops_queue()->size(), 1);
+  EXPECT_THAT(effects_buffer()->ops_queue()->front(),
+              testing::VariantWith<UpdateOp>(
+                  UpdateOp{referencing_table_,
+                           Key({Int64(50)}),
+                           {referencing_table_->FindColumn("referencing_val")},
+                           {googlesql::Value::NullInt64()}}));
+}
+
+TEST_F(ForeignKeyActionTest, ReferencedNonPK_ReferencingNonPK_SetNull) {
+  const std::vector<std::string> schema = {
+      R"(
+          CREATE TABLE Referenced (
+            referenced_pk INT64 NOT NULL,
+            referenced_val INT64,
+          ) PRIMARY KEY (referenced_pk)
+        )",
+      R"(
+          CREATE UNIQUE INDEX Idx_Referenced_Val ON Referenced (referenced_val)
+        )",
+      R"(
+          CREATE TABLE Referencing (
+            referencing_pk INT64 NOT NULL,
+            referencing_val INT64,
+            CONSTRAINT C FOREIGN KEY (referencing_val)
+              REFERENCES Referenced (referenced_val)
+              ON DELETE SET NULL
+          ) PRIMARY KEY (referencing_pk)
+        )"};
+  Init(schema);
+
+  // Add row in base table & index.
+  GOOGLESQL_ASSERT_OK(store()->Insert(referenced_table_, Key({Int64(1)}),
+                            referenced_columns_, {Int64(1), Int64(10)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(referencing_table_, Key({Int64(50)}),
+                            referencing_columns_, {Int64(50), Int64(10)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(foreign_key_->referencing_data_table(),
+                            Key({Int64(10), Int64(50)}),
+                            foreign_key_->referencing_data_table()->columns(),
+                            {Int64(10), Int64(50)}));
+
+  // Delete base table entry.
+  GOOGLESQL_EXPECT_OK(
+      effector_->Effect(ctx(), Delete(referenced_table_, Key({Int64(1)}))));
+  // Verify foreign key delete set null to referencing table is added to the
+  // transaction buffer.
+  ASSERT_EQ(effects_buffer()->ops_queue()->size(), 1);
+  EXPECT_THAT(effects_buffer()->ops_queue()->front(),
+              testing::VariantWith<UpdateOp>(
+                  UpdateOp{referencing_table_,
+                           Key({Int64(50)}),
+                           {referencing_table_->FindColumn("referencing_val")},
+                           {googlesql::Value::NullInt64()}}));
+}
+
+TEST_F(ForeignKeyActionTest, Composite_SetNull) {
+  const std::vector<std::string> schema = {
+      R"(
+          CREATE TABLE Referenced (
+            referenced_pk1 INT64 NOT NULL,
+            referenced_pk2 INT64 NOT NULL,
+            referenced_val INT64,
+          ) PRIMARY KEY (referenced_pk1, referenced_pk2)
+        )",
+      R"(
+          CREATE TABLE Referencing (
+            referencing_pk INT64 NOT NULL,
+            referencing_val1 INT64,
+            referencing_val2 INT64,
+            CONSTRAINT C FOREIGN KEY (referencing_val1, referencing_val2)
+              REFERENCES Referenced (referenced_pk1, referenced_pk2)
+              ON DELETE SET NULL
+          ) PRIMARY KEY (referencing_pk)
+        )"};
+  Init(schema);
+
+  // Add row in base table & index.
+  GOOGLESQL_ASSERT_OK(store()->Insert(referenced_table_, Key({Int64(1), Int64(2)}),
+                            referenced_columns_,
+                            {Int64(1), Int64(2), Int64(10)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(referencing_table_, Key({Int64(50)}),
+                            referencing_columns_,
+                            {Int64(50), Int64(1), Int64(2)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(foreign_key_->referencing_data_table(),
+                            Key({Int64(1), Int64(2), Int64(50)}),
+                            foreign_key_->referencing_data_table()->columns(),
+                            {Int64(1), Int64(2), Int64(50)}));
+
+  // Delete base table entry.
+  GOOGLESQL_EXPECT_OK(effector_->Effect(
+      ctx(), Delete(referenced_table_, Key({Int64(1), Int64(2)}))));
+  // Verify foreign key delete set null to referencing table is added to the
+  // transaction buffer.
+  ASSERT_EQ(effects_buffer()->ops_queue()->size(), 1);
+  EXPECT_THAT(
+      effects_buffer()->ops_queue()->front(),
+      testing::VariantWith<UpdateOp>(UpdateOp{
+          referencing_table_,
+          Key({Int64(50)}),
+          {referencing_table_->FindColumn("referencing_val1"),
+           referencing_table_->FindColumn("referencing_val2")},
+          {googlesql::Value::NullInt64(), googlesql::Value::NullInt64()}}));
+}
+
+TEST_F(ForeignKeyActionTest, CombinedCascadeAndSetNull) {
+  const std::vector<std::string> schema = {
+      R"(
+          CREATE TABLE Referenced (
+            referenced_pk INT64 NOT NULL,
+            referenced_val INT64,
+          ) PRIMARY KEY (referenced_pk)
+        )",
+      R"(
+          CREATE TABLE Referencing (
+            referencing_pk INT64 NOT NULL,
+            referencing_val INT64,
+            CONSTRAINT C FOREIGN KEY (referencing_val)
+              REFERENCES Referenced (referenced_pk)
+              ON DELETE CASCADE
+          ) PRIMARY KEY (referencing_pk)
+        )",
+      R"(
+          CREATE TABLE ReferencingSetNull (
+            referencing_pk INT64 NOT NULL,
+            referencing_val INT64,
+            CONSTRAINT C_SetNull FOREIGN KEY (referencing_val)
+              REFERENCES Referenced (referenced_pk)
+              ON DELETE SET NULL
+          ) PRIMARY KEY (referencing_pk)
+        )"};
+  Init(schema);
+  const Table* referencing_set_null_table =
+      schema_->FindTable("ReferencingSetNull");
+  ASSERT_NE(referencing_set_null_table, nullptr);
+  const ForeignKey* set_null_fk =
+      referencing_set_null_table->FindForeignKey("C_SetNull");
+  ASSERT_NE(set_null_fk, nullptr);
+  std::unique_ptr<Effector> set_null_effector =
+      std::make_unique<ForeignKeyActionEffector>(set_null_fk);
+
+  // Add row in Referenced table, plus one row in Referencing (ON DELETE
+  // CASCADE) and one row in ReferencingSetNull (ON DELETE SET NULL), along
+  // with their backing index rows.
+  GOOGLESQL_ASSERT_OK(store()->Insert(referenced_table_, Key({Int64(1)}),
+                            referenced_columns_, {Int64(1), Int64(10)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(referencing_table_, Key({Int64(50)}),
+                            referencing_columns_, {Int64(50), Int64(1)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(foreign_key_->referencing_data_table(),
+                            Key({Int64(1), Int64(50)}),
+                            foreign_key_->referencing_data_table()->columns(),
+                            {Int64(1), Int64(50)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(referencing_set_null_table, Key({Int64(60)}),
+                            referencing_set_null_table->columns(),
+                            {Int64(60), Int64(1)}));
+  GOOGLESQL_ASSERT_OK(store()->Insert(
+      set_null_fk->referencing_data_table(), Key({Int64(1), Int64(60)}),
+      set_null_fk->referencing_data_table()->columns(), {Int64(1), Int64(60)}));
+
+  // Delete base table entry and trigger both effectors.
+  WriteOp delete_op = Delete(referenced_table_, Key({Int64(1)}));
+  GOOGLESQL_EXPECT_OK(effector_->Effect(ctx(), delete_op));
+  GOOGLESQL_EXPECT_OK(set_null_effector->Effect(ctx(), delete_op));
+
+  // Verify both the cascade DeleteOp (on Referencing key 50) and the set-null
+  // UpdateOp (on ReferencingSetNull key 60) are added to the buffer.
+  ASSERT_EQ(effects_buffer()->ops_queue()->size(), 2);
+  EXPECT_THAT(effects_buffer()->ops_queue()->front(),
+              testing::VariantWith<DeleteOp>(
+                  DeleteOp{referencing_table_, Key({Int64(50)})}));
+  effects_buffer()->ops_queue()->pop();
+  EXPECT_THAT(effects_buffer()->ops_queue()->front(),
+              testing::VariantWith<UpdateOp>(UpdateOp{
+                  referencing_set_null_table,
+                  Key({Int64(60)}),
+                  {referencing_set_null_table->FindColumn("referencing_val")},
+                  {googlesql::Value::NullInt64()}}));
 }
 
 }  // namespace

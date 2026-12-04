@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_map.h"
@@ -94,6 +95,17 @@ const ChangeStream* Table::FindChangeStream(
     return nullptr;
   }
   return *itr;
+}
+
+std::vector<const ChangeStream*>
+Table::change_streams_explicitly_tracking_table() const {
+  std::vector<const ChangeStream*> explicit_change_streams;
+  for (const ChangeStream* change_stream : change_streams_) {
+    if (!change_stream->track_all()) {
+      explicit_change_streams.push_back(change_stream);
+    }
+  }
+  return explicit_change_streams;
 }
 
 const Column* Table::FindColumnCaseSensitive(
@@ -222,8 +234,6 @@ absl::Status Table::DeepClone(SchemaGraphEditor* editor,
   GOOGLESQL_RETURN_IF_ERROR(editor->CloneVector(&foreign_keys_));
   GOOGLESQL_RETURN_IF_ERROR(editor->CloneVector(&referencing_foreign_keys_));
   GOOGLESQL_RETURN_IF_ERROR(editor->CloneVector(&change_streams_));
-  GOOGLESQL_RETURN_IF_ERROR(
-      editor->CloneVector(&change_streams_explicitly_tracking_table_));
 
   if (owner_index_) {
     GOOGLESQL_ASSIGN_OR_RETURN(const auto* schema_node, editor->Clone(owner_index_));

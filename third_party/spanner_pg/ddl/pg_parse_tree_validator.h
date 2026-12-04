@@ -132,6 +132,8 @@ absl::Status ValidateParseTreeNode(const AlterSeqStmt& node,
                                    const TranslationOptions& options);
 absl::Status ValidateParseTreeNode(const RenameStmt& node,
                                    const TranslationOptions& options);
+absl::Status ValidateParseTreeNode(const ReindexStmt& node,
+                                   const TranslationOptions& options);
 absl::Status ValidateParseTreeNode(const TableChainedRenameStmt& node,
                                    const TranslationOptions& options);
 absl::Status ValidateParseTreeNode(const TableRenameOp& node);

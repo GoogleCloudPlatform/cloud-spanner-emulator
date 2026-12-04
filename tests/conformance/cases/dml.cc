@@ -1420,6 +1420,101 @@ TEST_P(DmlTest, LockScannedRangesHintInDelete) {
               IsOkAndHoldsRows({}));
 }
 
+TEST_P(DmlTest, JsonSubfieldAndSubscriptUpdate) {
+  if (in_prod_env()) {
+    GTEST_SKIP();
+  }
+  if (GetParam() == database_api::DatabaseDialect::POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK(CommitDml(
+        {SqlStatement(R"(INSERT INTO jsontable(id, val) VALUES )"
+                      R"((1, '{"a": 1, "b": [10, 20]}'::jsonb), (2, NULL))")}));
+
+    // Subscript update on object and array.
+    GOOGLESQL_ASSERT_OK(CommitDml({SqlStatement(R"(
+        UPDATE jsontable SET val['a'] = '2'::jsonb,
+                             val['b'][1] = '30'::jsonb,
+                             val['c'] = '"hello"'::jsonb
+        WHERE id = 1)")}));
+    EXPECT_THAT(Query("SELECT id, val FROM jsontable WHERE id = 1"),
+                IsOkAndHoldsRows(
+                    {{1, JsonB(R"({"a": 2, "b": [10, 30], "c": "hello"})")}}));
+
+    // Subscript update using a negative array index.
+    GOOGLESQL_ASSERT_OK(CommitDml({SqlStatement(
+        "UPDATE jsontable SET val['b'][-2] = '5'::jsonb WHERE id = 1")}));
+    EXPECT_THAT(Query("SELECT id, val FROM jsontable WHERE id = 1"),
+                IsOkAndHoldsRows(
+                    {{1, JsonB(R"({"a": 2, "b": [5, 30], "c": "hello"})")}}));
+
+    // Assigning SQL NULL (becomes jsonb null in PostgreSQL, contrasting with
+    // member deletion in GoogleSQL).
+    GOOGLESQL_ASSERT_OK(CommitDml(
+        {SqlStatement("UPDATE jsontable SET val['a'] = NULL WHERE id = 1")}));
+    EXPECT_THAT(
+        Query("SELECT id, val FROM jsontable WHERE id = 1"),
+        IsOkAndHoldsRows(
+            {{1, JsonB(R"({"a": null, "b": [5, 30], "c": "hello"})")}}));
+
+    // Updating top-level SQL NULL JSONB column.
+    GOOGLESQL_ASSERT_OK(CommitDml({SqlStatement(
+        "UPDATE jsontable SET val['x'] = '42'::jsonb WHERE id = 2")}));
+    EXPECT_THAT(Query("SELECT id, val FROM jsontable WHERE id = 2"),
+                IsOkAndHoldsRows({{2, JsonB(R"({"x": 42})")}}));
+
+    // INSERT ON CONFLICT DO UPDATE with JSONB subscript
+    GOOGLESQL_ASSERT_OK(CommitDml({SqlStatement(
+        R"(INSERT INTO jsontable(id, val) VALUES (1, '{"a": 99}'::jsonb) )"
+        "ON CONFLICT(id) DO UPDATE SET val['b'][0] = '100'::jsonb")}));
+    EXPECT_THAT(
+        Query("SELECT id, val FROM jsontable WHERE id = 1"),
+        IsOkAndHoldsRows(
+            {{1, JsonB(R"({"a": null, "b": [100, 30], "c": "hello"})")}}));
+  } else {
+    GOOGLESQL_ASSERT_OK(CommitDml(
+        {SqlStatement(R"(INSERT INTO jsontable(id, val) VALUES )"
+                      R"((1, JSON '{"a": 1, "b": [10, 20]}'), (2, NULL))")}));
+
+    // Field update.
+    GOOGLESQL_ASSERT_OK(CommitDml(
+        {SqlStatement("UPDATE jsontable SET val.a = 2 WHERE id = 1")}));
+    EXPECT_THAT(Query("SELECT id, val FROM jsontable WHERE id = 1"),
+                IsOkAndHoldsRows({{1, Json(R"({"a":2,"b":[10,20]})")}}));
+
+    // Subscript update on array and new field.
+    GOOGLESQL_ASSERT_OK(CommitDml({SqlStatement(
+        R"(UPDATE jsontable SET val["b"][1] = 30, val["c"] = "hello" )"
+        "WHERE id = 1")}));
+    EXPECT_THAT(
+        Query("SELECT id, val FROM jsontable WHERE id = 1"),
+        IsOkAndHoldsRows({{1, Json(R"({"a":2,"b":[10,30],"c":"hello"})")}}));
+
+    // Removing member by assigning SQL NULL.
+    GOOGLESQL_ASSERT_OK(CommitDml(
+        {SqlStatement("UPDATE jsontable SET val.a = NULL WHERE id = 1")}));
+    EXPECT_THAT(Query("SELECT id, val FROM jsontable WHERE id = 1"),
+                IsOkAndHoldsRows({{1, Json(R"({"b":[10,30],"c":"hello"})")}}));
+
+    // Assigning JSON null literal.
+    GOOGLESQL_ASSERT_OK(CommitDml({SqlStatement(
+        "UPDATE jsontable SET val.c = JSON 'null' WHERE id = 1")}));
+    EXPECT_THAT(Query("SELECT id, val FROM jsontable WHERE id = 1"),
+                IsOkAndHoldsRows({{1, Json(R"({"b":[10,30],"c":null})")}}));
+
+    // Updating top-level SQL NULL JSON column.
+    GOOGLESQL_ASSERT_OK(CommitDml(
+        {SqlStatement("UPDATE jsontable SET val.x = 42 WHERE id = 2")}));
+    EXPECT_THAT(Query("SELECT id, val FROM jsontable WHERE id = 2"),
+                IsOkAndHoldsRows({{2, Json(R"({"x":42})")}}));
+
+    // INSERT ON CONFLICT DO UPDATE with JSON subscript
+    GOOGLESQL_ASSERT_OK(CommitDml({SqlStatement(
+        R"(INSERT INTO jsontable(id, val) VALUES (1, JSON '{"a": 99}') )"
+        R"(ON CONFLICT(id) DO UPDATE SET val["b"][0] = 100)")}));
+    EXPECT_THAT(Query("SELECT id, val FROM jsontable WHERE id = 1"),
+                IsOkAndHoldsRows({{1, Json(R"({"b":[100,30],"c":null})")}}));
+  }
+}
+
 }  // namespace
 
 }  // namespace test

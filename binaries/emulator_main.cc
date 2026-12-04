@@ -14,12 +14,10 @@
 // limitations under the License.
 //
 
-#include <algorithm>
 #include <cstdlib>
 #include <memory>
 
 #include "absl/flags/parse.h"
-#include "googlesql/base/logging.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
 #include "common/config.h"

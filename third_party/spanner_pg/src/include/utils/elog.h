@@ -363,7 +363,9 @@ typedef struct ErrorContextCallback
 	void	   *arg;
 } ErrorContextCallback;
 
-extern PGDLLIMPORT ErrorContextCallback *error_context_stack;
+/* SPANGRES BEGIN */
+extern __thread PGDLLIMPORT ErrorContextCallback *error_context_stack;
+/* SPANGRES END */
 
 
 /*----------

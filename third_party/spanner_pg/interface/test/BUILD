@@ -76,6 +76,7 @@ cc_library(
         "@com_google_googlesql//googlesql/public:analyzer_options",
         "@com_google_googlesql//googlesql/public:analyzer_output",
         "@com_google_googlesql//googlesql/public:catalog",
+        "@com_google_googlesql//googlesql/public:type",
         "@com_google_googlesql//googlesql/resolved_ast",
         "@com_google_googletest//:gtest",
     ],

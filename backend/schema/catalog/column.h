@@ -190,17 +190,17 @@ class Column : public SchemaNode {
   // Returns the queue containing the column.
   const Queue* queue() const { return queue_; }
 
-  // Returns the list of all change streams on this column.
+  // Returns the list of all change streams tracking this column, whether by
+  // naming the column (`FOR T(c)`), the whole table (`FOR T`), or `FOR ALL`.
   absl::Span<const ChangeStream* const> change_streams() const {
     return change_streams_;
   }
 
-  // Returns the list of all change streams explicitly tracking this column by
-  // the column name.
-  absl::Span<const ChangeStream* const>
-  change_streams_explicitly_tracking_column() const {
-    return change_streams_explicitly_tracking_column_;
-  }
+  // Returns the change streams whose FOR clause names this column (`FOR T(c)`).
+  // These block `DROP COLUMN`. A change stream in `change_streams()` names this
+  // column iff it does not track the whole table.
+  std::vector<const ChangeStream*> change_streams_explicitly_tracking_column()
+      const;
 
   bool is_trackable_by_change_stream() const { return !is_generated(); }
 
@@ -330,13 +330,9 @@ class Column : public SchemaNode {
   // The queue containing the column.
   const Queue* queue_ = nullptr;
 
-  // List of change streams referring to this column. These are owned by the
+  // List of change streams tracking this column. These are owned by the
   // Schema, not by the Column.
   std::vector<const ChangeStream*> change_streams_;
-
-  // List of change streams explicitly tracking this column by the column name.
-  // These are owned by the Schema, not by the column.
-  std::vector<const ChangeStream*> change_streams_explicitly_tracking_column_;
 
   // Indicate if the column is hidden. If true, the column will be excluded from
   // star expansion (SELECT *).

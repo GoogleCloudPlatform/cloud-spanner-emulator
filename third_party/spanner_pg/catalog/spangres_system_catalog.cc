@@ -202,7 +202,6 @@ static absl::StatusOr<std::string> GetPgNumericCastFunctionName(
   }
 
   is_fixed_precision_cast = false;
-  std::string function_name;
   if (source_type->Equals(gsql_pg_numeric)) {
     switch (target_type->kind()) {
       case googlesql::TypeKind::TYPE_INT64:
@@ -520,7 +519,7 @@ absl::Status SpangresSystemCatalog::AddTypes(
 
 bool IsSpangresSqlRewriteFunction(const PostgresFunctionArguments& function) {
   for (const auto& signature : function.signature_arguments()) {
-    if (!signature.signature().options().rewrite_options() ||
+    if (!signature.signature().options().rewrite_options().has_value() ||
         signature.signature().options().rewrite_options()->sql().empty()) {
       return false;
     }
@@ -625,9 +624,6 @@ absl::Status SpangresSystemCatalog::AddFunctions(
       GOOGLESQL_RETURN_IF_ERROR(AddExprFunction(expr_id, builtin_function_name));
     }
   }
-
-    // Add builtin TVFs.
-    GOOGLESQL_RETURN_IF_ERROR(AddTVF(F_JSONB_ARRAY_ELEMENTS, "pg.jsonb_array_elements"));
 
   return absl::OkStatus();
 }

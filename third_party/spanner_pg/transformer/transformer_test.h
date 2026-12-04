@@ -35,6 +35,7 @@
 #include <memory>
 
 #include "googlesql/public/analyzer_options.h"
+#include "googlesql/public/types/type_factory.h"
 #include "absl/status/statusor.h"
 #include "third_party/spanner_pg/catalog/catalog_adapter.h"
 #include "third_party/spanner_pg/test_catalog/test_catalog.h"
@@ -57,7 +58,8 @@ class TransformerTest : public postgres_translator::test::ValidMemoryContext {
     ValidMemoryContext::SetUp();
     analyzer_options_ = spangres::test::GetSpangresTestAnalyzerOptions();
     forward_transformer_ = std::make_unique<ForwardTransformer>(
-        spangres::test::GetSpangresTestCatalogAdapter(analyzer_options_));
+        spangres::test::GetSpangresTestCatalogAdapter(analyzer_options_),
+        &type_factory_);
   }
 
   void TearDown() override {
@@ -68,6 +70,7 @@ class TransformerTest : public postgres_translator::test::ValidMemoryContext {
  protected:
 
   googlesql::AnalyzerOptions analyzer_options_;
+  googlesql::TypeFactory type_factory_;
   std::unique_ptr<ForwardTransformer> forward_transformer_;
 };
 

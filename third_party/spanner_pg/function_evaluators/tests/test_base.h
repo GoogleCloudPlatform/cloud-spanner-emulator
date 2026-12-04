@@ -42,6 +42,7 @@
 #include "absl/functional/any_invocable.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "third_party/spanner_pg/shims/fake_bounded_memory_reservation_manager.h"
 #include "third_party/spanner_pg/shims/memory_context_pg_arena.h"
 #include "third_party/spanner_pg/shims/stub_memory_reservation_manager.h"
 
@@ -52,6 +53,8 @@ SetUpPgMemoryArena() {
   return spangres::MemoryContextPGArena::Init(
       std::make_unique<StubMemoryReservationManager>());
 }
+
+using ::postgres_translator::FakeBoundedMemoryReservationManager;
 
 class PgEvaluatorTest : public testing::Test {
  protected:

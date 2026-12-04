@@ -108,7 +108,9 @@
 #define _(x) err_gettext(x)
 
 /* Global variables */
-ErrorContextCallback *error_context_stack = NULL;
+/* SPANGRES BEGIN */
+__thread ErrorContextCallback *error_context_stack = NULL;
+/* SPANGRES END */
 
 sigjmp_buf *PG_exception_stack = NULL;
 
@@ -165,9 +167,11 @@ static void write_eventlog(int level, const char *line, int len);
 
 static __thread ErrorData errordata[ERRORDATA_STACK_SIZE];
 
-static int	errordata_stack_depth = -1; /* index of topmost active frame */
+/* SPANGRES BEGIN */
+static __thread int errordata_stack_depth = -1; /* index of topmost active frame */
 
-static int	recursion_depth = 0;	/* to detect actual recursion */
+static __thread int recursion_depth = 0;	/* to detect actual recursion */
+/* SPANGRES END */
 
 /*
  * Saved timeval and buffers for formatted timestamps that might be used by
@@ -702,20 +706,12 @@ extern void spangres_ereport(int elevel, const char* filename, int lineno,
 		}
 	}
 
-	// Make a copy in case formatted_msg points to a string literal.
-	// (edata->message is a char* for unknown historical reasons that are hard
-	// to revert now.)
+	// Assign formatted_msg directly without copying onto the stack: it points
+	// either to a string literal or to CurrentMemoryContext (from pvsprintf),
+	// and PostgresEreportException::CopyErrorDataToHeap() immediately copies
+	// edata->message into a heap std::string without ever calling pfree().
 	if (formatted_msg) {
-		// Include null terminator
-		size_t msg_mem_length = strlen(formatted_msg) + 1;
-
-		// Place the copy on the stack so we don't need a working allocator.
-		// This is safe because spangres_throw_exception() immediately copies
-		// it into a std::string on the heap.
-		char *message_buf = alloca(msg_mem_length);
-		memcpy(message_buf, formatted_msg, msg_mem_length);
-
-		edata->message = message_buf;
+		edata->message = unconstify(char *, formatted_msg);
 	}
 
 	// The following code to copy filename, lineno, and funcname is from the
@@ -748,8 +744,9 @@ extern void spangres_ereport(int elevel, const char* filename, int lineno,
 	if (edata->elevel < ERROR) {
 		spangres_log_exception(edata);
 	} else {
+		in_spangres_ereport = false;
 		spangres_throw_exception(edata);
-  }
+	}
 }
 
 // Short circuit error processing when we're using Spangres' error processing

@@ -84,6 +84,7 @@ typedef enum GeneratedColStoreOpt
   GENERATED_COL_STORED,
   GENERATED_COL_NON_STORED
 } GeneratedColStoreOpt;
+
 /* SPANGRES END */
 
 /*
@@ -2676,7 +2677,7 @@ typedef enum ConstrType			/* types of constraints */
 	CONSTR_ATTR_NOT_DEFERRABLE,
 	CONSTR_ATTR_DEFERRED,
 	CONSTR_ATTR_IMMEDIATE,
-	CONSTR_ON_UPDATE  // SPANGRES: Add ON UPDATE.
+  CONSTR_ON_UPDATE,  // SPANGRES: Add ON UPDATE.
 } ConstrType;
 
 /* Foreign key action codes */
@@ -4425,8 +4426,6 @@ typedef struct AlterSearchIndexStmt
   RangeVar *search_index_name;                 /* Name of the search index */
   AlterSearchIndexCmd *alter_search_index_cmd; /* AlterSearchIndexCmd */
 } AlterSearchIndexStmt;
-
-
 
 // SPANGRES END
 

@@ -38,6 +38,7 @@ class EmulatorFeatureFlags {
     bool enable_generated_pk = true;
     bool enable_postgresql_interface = true;
     bool enable_fk_delete_cascade_action = true;
+    bool enable_fk_delete_set_null_action = true;
     bool enable_bit_reversed_positive_sequences = true;
     bool enable_bit_reversed_positive_sequences_postgresql = true;
     bool enable_upsert_queries = true;
@@ -55,6 +56,7 @@ class EmulatorFeatureFlags {
     bool enable_interleave_in = true;
     bool enable_insert_on_conflict_dml = true;
     bool enable_alter_table_if_exists = true;
+    bool enable_default_isolation_level_read_lock_mode = true;
     bool enable_mutable_key_range_change_stream = true;
     bool enable_remote_udf = true;
   };

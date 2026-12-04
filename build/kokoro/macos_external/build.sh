@@ -1,3 +1,4 @@
+#!/bin/bash
 #
 # Copyright 2020 Google LLC
 #
@@ -14,7 +15,6 @@
 # limitations under the License.
 #
 
-#!/bin/bash
 
 # Fail on any error.
 set -e

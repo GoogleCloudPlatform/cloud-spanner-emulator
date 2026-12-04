@@ -17,7 +17,9 @@
 #include "backend/actions/change_stream.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -74,21 +76,6 @@ static constexpr absl::string_view kUpdate = "UPDATE";
 static constexpr absl::string_view kDelete = "DELETE";
 static constexpr absl::string_view kMinimumValidJson = "{}";
 static constexpr absl::string_view kArray = "ARRAY";
-
-absl::flat_hash_map<const Table*, std::vector<const ChangeStream*>>
-RetrieveTableWithTrackedChangeStreams(const Schema* schema) {
-  absl::flat_hash_map<const Table*, std::vector<const ChangeStream*>>
-      table_with_tracked_change_streams;
-  for (const ChangeStream* change_stream : schema->change_streams()) {
-    absl::flat_hash_map<std::string, std::vector<std::string>>
-        tracked_tables_columns = change_stream->tracked_tables_columns();
-    for (const auto& [table, columns] : tracked_tables_columns) {
-      table_with_tracked_change_streams[schema->FindTable(table)].emplace_back(
-          change_stream);
-    }
-  }
-  return table_with_tracked_change_streams;
-}
 
 absl::StatusOr<googlesql::Value> RetrieveChangeStreamWithPartitionToken(
     ReadOnlyStore* store, const ChangeStream* change_stream) {
@@ -542,11 +529,29 @@ std::string GsqlTypeToSpannerType(const googlesql::Type* type) {
 void CloudValueToJSONValue(const googlesql::Value value, JSONValueRef& ref) {
   switch (value.type_kind()) {
     case googlesql::TYPE_DOUBLE: {
-      ref.SetDouble(value.double_value());
+      double val = value.double_value();
+      if (std::isfinite(val)) {
+        ref.SetDouble(val);
+      } else if (val == std::numeric_limits<double>::infinity()) {
+        ref.SetString("Infinity");
+      } else if (val == -std::numeric_limits<double>::infinity()) {
+        ref.SetString("-Infinity");
+      } else if (std::isnan(val)) {
+        ref.SetString("NaN");
+      }
       break;
     }
     case googlesql::TYPE_FLOAT: {
-      ref.SetDouble(static_cast<double>(value.float_value()));
+      float val = value.float_value();
+      if (std::isfinite(val)) {
+        ref.SetDouble(static_cast<double>(val));
+      } else if (val == std::numeric_limits<float>::infinity()) {
+        ref.SetString("Infinity");
+      } else if (val == -std::numeric_limits<float>::infinity()) {
+        ref.SetString("-Infinity");
+      } else if (std::isnan(val)) {
+        ref.SetString("NaN");
+      }
       break;
     }
     case googlesql::TYPE_STRING: {
@@ -797,11 +802,6 @@ absl::StatusOr<std::vector<WriteOp>> BuildChangeStreamWriteOps(
   // Map for change streams and their partition tokens within the transaction.
   absl::flat_hash_map<const ChangeStream*, googlesql::Value>
       change_stream_with_partition_token;
-  // Map for tables and the change streams tracking the tables or columns
-  // included in the tables.
-  absl::flat_hash_map<const Table*, std::vector<const ChangeStream*>>
-      table_with_tracked_change_streams =
-          RetrieveTableWithTrackedChangeStreams(schema);
   // Map for change streams and their DataChangeRecords
   absl::flat_hash_map<const ChangeStream*, std::vector<DataChangeRecord>>
       data_change_records_in_transaction_by_change_stream;
@@ -810,8 +810,9 @@ absl::StatusOr<std::vector<WriteOp>> BuildChangeStreamWriteOps(
       last_mod_group_by_change_stream;
   for (const auto& write_op : buffered_write_ops) {
     const Table* table = TableOf(write_op);
-    for (const ChangeStream* change_stream :
-         table_with_tracked_change_streams[table]) {
+    // Every change stream tracking the table or any of its columns is
+    // registered on the table.
+    for (const ChangeStream* change_stream : table->change_streams()) {
       if (exclude_txn_from_change_streams &&
           change_stream->allow_txn_exclusion().value_or(false)) {
         continue;

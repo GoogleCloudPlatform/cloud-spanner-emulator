@@ -339,6 +339,105 @@ TEST_P(SchemaUpdaterTest, CreateTable_DuplicateColumns) {
               StatusIs(error::DuplicateColumnName("T.col1")));
 }
 
+TEST_P(SchemaUpdaterTest, CreateTableDuplicateColumnsWithDefault) {
+  if (GetParam() == POSTGRESQL) {
+    EXPECT_THAT(CreateSchema({R"(
+          CREATE TABLE t2 (
+            a bigint DEFAULT 1,
+            a double precision,
+            id varchar(36) NOT NULL,
+            PRIMARY KEY (id)
+          ))"},
+                             /*proto_descriptor_bytes=*/"",
+                             /*dialect=*/POSTGRESQL,
+                             /*use_gsql_to_pg_translation=*/false),
+                StatusIs(error::DuplicateColumnName("t2.a")));
+  } else {
+    EXPECT_THAT(CreateSchema({R"(
+          CREATE TABLE t2 (
+            a INT64 DEFAULT (1),
+            a FLOAT64,
+            id STRING(36) NOT NULL
+          ) PRIMARY KEY (id))"}),
+                StatusIs(error::DuplicateColumnName("t2.a")));
+  }
+}
+
+TEST_P(SchemaUpdaterTest,
+       CreateTableCaseInsensitiveDuplicateColumnsWithDefault) {
+  if (GetParam() == POSTGRESQL) {
+    EXPECT_THAT(CreateSchema({R"(
+          CREATE TABLE t2 (
+            a bigint DEFAULT 1,
+            "A" double precision,
+            id varchar(36) NOT NULL,
+            PRIMARY KEY (id)
+          ))"},
+                             /*proto_descriptor_bytes=*/"",
+                             /*dialect=*/POSTGRESQL,
+                             /*use_gsql_to_pg_translation=*/false),
+                StatusIs(error::DuplicateColumnName("t2.A")));
+  } else {
+    EXPECT_THAT(CreateSchema({R"(
+          CREATE TABLE t2 (
+            a INT64 DEFAULT (1),
+            A FLOAT64,
+            id STRING(36) NOT NULL
+          ) PRIMARY KEY (id))"}),
+                StatusIs(error::DuplicateColumnName("t2.A")));
+  }
+}
+
+TEST_P(SchemaUpdaterTest, CreateTableDuplicateColumnsWithGeneratedColumn) {
+  if (GetParam() == POSTGRESQL) {
+    EXPECT_THAT(CreateSchema({R"(
+          CREATE TABLE t2 (
+            a bigint GENERATED ALWAYS AS (1) STORED,
+            a bigint,
+            id varchar(36) NOT NULL,
+            PRIMARY KEY (id)
+          ))"},
+                             /*proto_descriptor_bytes=*/"",
+                             /*dialect=*/POSTGRESQL,
+                             /*use_gsql_to_pg_translation=*/false),
+                StatusIs(error::DuplicateColumnName("t2.a")));
+  } else {
+    EXPECT_THAT(CreateSchema({R"(
+          CREATE TABLE t2 (
+            a INT64 AS (1) STORED,
+            a INT64,
+            id STRING(36) NOT NULL
+          ) PRIMARY KEY (id))"}),
+                StatusIs(error::DuplicateColumnName("t2.a")));
+  }
+}
+
+TEST_P(SchemaUpdaterTest, CreateTableDuplicateColumnsWithCheckConstraint) {
+  if (GetParam() == POSTGRESQL) {
+    EXPECT_THAT(CreateSchema({R"(
+          CREATE TABLE t2 (
+            a bigint DEFAULT 1,
+            a bigint,
+            id varchar(36) NOT NULL,
+            CONSTRAINT c check (a > 0),
+            PRIMARY KEY (id)
+          ))"},
+                             /*proto_descriptor_bytes=*/"",
+                             /*dialect=*/POSTGRESQL,
+                             /*use_gsql_to_pg_translation=*/false),
+                StatusIs(error::DuplicateColumnName("t2.a")));
+  } else {
+    EXPECT_THAT(CreateSchema({R"(
+          CREATE TABLE t2 (
+            a INT64 DEFAULT (1),
+            a INT64,
+            id STRING(36) NOT NULL,
+            CONSTRAINT c check (a > 0)
+          ) PRIMARY KEY (id))"}),
+                StatusIs(error::DuplicateColumnName("t2.a")));
+  }
+}
+
 TEST_P(SchemaUpdaterTest, CreateTable_ColumnNullability) {
   // Empty key columns are unsupported in PG.
   if (GetParam() == POSTGRESQL) GTEST_SKIP();

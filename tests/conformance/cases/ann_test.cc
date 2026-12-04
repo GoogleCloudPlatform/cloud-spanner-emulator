@@ -14,6 +14,7 @@
 // limitations under the License.
 //
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include "googlesql/base/testing/status_matchers.h"
 #include "tests/common/proto_matchers.h"
 #include "absl/status/status.h"
+#include "absl/strings/str_join.h"
 #include "common/errors.h"
 #include "tests/conformance/common/database_test_base.h"
 #include "googlesql/base/status_macros.h"
@@ -776,6 +778,224 @@ TEST_F(AlterDropVectorIndexTest, CreateVectorIndexWithMultipleKeyColumns) {
       R"sql(
       DROP VECTOR INDEX VI_multi
     )sql"}));
+}
+
+class PGANNTest : public DatabaseTest {
+ public:
+  void SetUp() override {
+    dialect_ = database_api::DatabaseDialect::POSTGRESQL;
+    DatabaseTest::SetUp();
+  }
+
+  absl::Status SetUpDatabase() override { return absl::OkStatus(); }
+};
+
+TEST_F(PGANNTest, CreateInsertSelectAndDropVectorIndex) {
+  GOOGLESQL_ASSERT_OK(SetSchema({
+      R"sql(
+      CREATE TABLE base (
+        id bigint PRIMARY KEY,
+        title varchar(100),
+        emb_f32 real[] vector length 3,
+        emb_f64 double precision[] vector length 3 NOT NULL
+      )
+    )sql",
+      R"sql(
+      CREATE INDEX vec_f32 ON base USING ScaNN (emb_f32)
+        INCLUDE (title)
+        WITH (tree_depth = 2, num_leaves = 2, distance_type = 'cosine')
+        WHERE emb_f32 IS NOT NULL
+    )sql",
+      R"sql(
+      CREATE INDEX vec_f64 ON base USING ScaNN (emb_f64)
+        WITH (tree_depth = 3, num_branches = 2, num_leaves = 4, distance_type = 'dot_product')
+    )sql"}));
+
+  GOOGLESQL_EXPECT_OK(CommitDml({SqlStatement(R"sql(
+      INSERT INTO base (id, title, emb_f32, emb_f64)
+      VALUES
+        (1, 'first', ARRAY[1.0, 2.0, 3.0]::real[], ARRAY[4.0, 5.0, 6.0]::double precision[]),
+        (2, 'second', NULL, ARRAY[7.0, 8.0, 9.0]::double precision[])
+    )sql")}));
+
+  EXPECT_THAT(Query(R"sql(
+      SELECT id, title, emb_f32, emb_f64
+      FROM base
+      ORDER BY id
+    )sql"),
+              IsOkAndHoldsRows(
+                  {{1, "first", Value(std::vector<float>{1.0f, 2.0f, 3.0f}),
+                    Value(std::vector<double>{4.0, 5.0, 6.0})},
+                   {2, "second", Null<std::vector<float>>(),
+                    Value(std::vector<double>{7.0, 8.0, 9.0})}}));
+
+  EXPECT_THAT(CommitDml({SqlStatement(R"sql(
+      INSERT INTO base (id, title, emb_f32, emb_f64)
+      VALUES (3, 'bad_len', ARRAY[1.0, 2.0]::real[], ARRAY[1.0, 2.0, 3.0]::double precision[])
+    )sql")}),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+
+  GOOGLESQL_EXPECT_OK(SetSchema(
+      {R"sql(DROP INDEX vec_f32)sql", R"sql(DROP INDEX vec_f64)sql"}));
+}
+
+TEST_F(PGANNTest, AlterVectorIndexAddAndDropIncludeColumn) {
+  if (in_prod_env()) {
+    GTEST_SKIP();
+  }
+  GOOGLESQL_ASSERT_OK(SetSchema({
+      R"sql(
+      CREATE TABLE items (
+        k bigint PRIMARY KEY,
+        v1 bigint,
+        v2 varchar(64),
+        emb real[] vector length 2
+      )
+    )sql",
+      R"sql(
+      CREATE INDEX vi_alter ON items USING ScaNN (emb)
+        WITH (num_leaves = 1, tree_depth = 2, distance_type = 'euclidean')
+        WHERE emb IS NOT NULL
+    )sql"}));
+
+  GOOGLESQL_EXPECT_OK(CommitDml({SqlStatement(R"sql(
+      INSERT INTO items (k, v1, v2, emb)
+      VALUES (1, 100, 'hello', ARRAY[1.0, 2.0]::real[])
+    )sql")}));
+
+  GOOGLESQL_EXPECT_OK(SetSchema({R"sql(
+      ALTER INDEX vi_alter ADD INCLUDE COLUMN v1
+    )sql"}));
+
+  EXPECT_THAT(SetSchema({R"sql(
+      ALTER INDEX vi_alter ADD INCLUDE COLUMN nonexistent
+    )sql"}),
+              StatusIs(absl::StatusCode::kFailedPrecondition));
+  EXPECT_THAT(SetSchema({R"sql(
+      ALTER INDEX vi_alter ADD INCLUDE COLUMN v1
+    )sql"}),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_THAT(SetSchema({R"sql(
+      ALTER INDEX vi_alter ADD INCLUDE COLUMN k
+    )sql"}),
+              StatusIs(absl::StatusCode::kFailedPrecondition));
+  EXPECT_THAT(SetSchema({R"sql(
+      ALTER INDEX vi_alter ADD INCLUDE COLUMN emb
+    )sql"}),
+              StatusIs(absl::StatusCode::kFailedPrecondition));
+  EXPECT_THAT(SetSchema({R"sql(
+      ALTER INDEX vi_alter DROP INCLUDE COLUMN nonexistent
+    )sql"}),
+              StatusIs(absl::StatusCode::kNotFound));
+  EXPECT_THAT(SetSchema({R"sql(
+      ALTER INDEX vi_alter DROP INCLUDE COLUMN emb
+    )sql"}),
+              StatusIs(absl::StatusCode::kInvalidArgument));
+
+  GOOGLESQL_EXPECT_OK(SetSchema({R"sql(
+      ALTER INDEX vi_alter DROP INCLUDE COLUMN v1
+    )sql"}));
+}
+
+TEST_F(PGANNTest, GetDatabaseDdlAndLocalityGroup) {
+  if (in_prod_env()) {
+    GTEST_SKIP();
+  }
+  GOOGLESQL_ASSERT_OK(SetSchema({R"sql(CREATE LOCALITY GROUP vec_lg)sql",
+                       R"sql(
+      CREATE TABLE docs (
+        id bigint PRIMARY KEY,
+        tag varchar(32),
+        emb real[] vector length 4
+      )
+    )sql",
+                       R"sql(
+      CREATE INDEX docs_vec_idx ON docs USING ScaNN (emb)
+        INCLUDE (tag)
+        WITH (tree_depth = 2, num_leaves = 4, distance_type = 'cosine')
+        LOCALITY GROUP vec_lg
+        WHERE emb IS NOT NULL
+    )sql"}));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> ddl, GetDatabaseDdl());
+  std::string joined_ddl = absl::StrJoin(ddl, "\n");
+  EXPECT_THAT(joined_ddl, testing::HasSubstr("real[] VECTOR LENGTH 4"));
+  EXPECT_THAT(joined_ddl, testing::HasSubstr(
+                              "CREATE INDEX docs_vec_idx ON docs USING ScaNN"));
+  EXPECT_THAT(joined_ddl, testing::HasSubstr("INCLUDE (tag)"));
+  EXPECT_THAT(
+      joined_ddl,
+      testing::HasSubstr(
+          "WITH (tree_depth = 2, num_leaves = 4, distance_type = 'COSINE')"));
+  EXPECT_THAT(joined_ddl, testing::HasSubstr("LOCALITY GROUP vec_lg"));
+  EXPECT_THAT(joined_ddl, testing::HasSubstr("WHERE (emb IS NOT NULL)"));
+
+  GOOGLESQL_EXPECT_OK(SetSchema({R"sql(
+      ALTER INDEX docs_vec_idx SET LOCALITY GROUP NULL
+    )sql"}));
+  GOOGLESQL_EXPECT_OK(SetSchema({R"sql(
+      DROP LOCALITY GROUP vec_lg
+    )sql"}));
+}
+
+TEST_F(PGANNTest, InformationSchemaAndPgCatalogVectorIndex) {
+  GOOGLESQL_ASSERT_OK(SetSchema({
+      R"sql(
+      CREATE TABLE vec_catalog_tbl (
+        id bigint PRIMARY KEY,
+        label varchar(50),
+        emb real[] vector length 2
+      )
+    )sql",
+      R"sql(
+      CREATE INDEX vec_catalog_idx ON vec_catalog_tbl USING ScaNN (emb)
+        INCLUDE (label)
+        WITH (tree_depth = 2, num_leaves = 1, distance_type = 'cosine')
+        WHERE emb IS NOT NULL
+    )sql"}));
+
+  EXPECT_THAT(Query(R"sql(
+      SELECT index_name, index_type, is_unique, is_null_filtered, filter
+      FROM information_schema.indexes
+      WHERE table_name = 'vec_catalog_tbl' AND index_name = 'vec_catalog_idx'
+    )sql"),
+              IsOkAndHoldsRows({{"vec_catalog_idx", "ScaNN", "NO", "NO",
+                                 "emb IS NOT NULL"}}));
+
+  EXPECT_THAT(
+      Query(R"sql(
+      SELECT column_name, ordinal_position, column_ordering, is_nullable, spanner_type
+      FROM information_schema.index_columns
+      WHERE table_name = 'vec_catalog_tbl' AND index_name = 'vec_catalog_idx'
+      ORDER BY ordinal_position NULLS FIRST, column_name
+    )sql"),
+      IsOkAndHoldsRows(
+          {{"label", Null<std::int64_t>(), Null<std::string>(), "YES",
+            "character varying(50)"},
+           {"emb", 1, Null<std::string>(), "NO", "real[] vector length 2"}}));
+
+  EXPECT_THAT(Query(R"sql(
+      SELECT indexname
+      FROM pg_catalog.pg_indexes
+      WHERE tablename = 'vec_catalog_tbl'
+    )sql"),
+              IsOkAndHoldsRows({{"PK_vec_catalog_tbl"}}));
+
+  EXPECT_THAT(Query(R"sql(
+      SELECT a.attname
+      FROM pg_catalog.pg_attribute AS a
+      LEFT JOIN pg_catalog.pg_class AS c ON a.attrelid = c.oid
+      WHERE c.oid IS NULL
+    )sql"),
+              IsOkAndHoldsRows({}));
+
+  EXPECT_THAT(Query(R"sql(
+      SELECT i.indnatts
+      FROM pg_catalog.pg_index AS i
+      LEFT JOIN pg_catalog.pg_class AS c ON i.indexrelid = c.oid
+      WHERE c.oid IS NULL
+    )sql"),
+              IsOkAndHoldsRows({}));
 }
 }  // namespace
 

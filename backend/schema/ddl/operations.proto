@@ -322,10 +322,11 @@ message ForeignKey {
 
   // Referential actions.
   enum Action {
-    reserved 2, 4, 5;
+    reserved 2, 5;
     ACTION_UNSPECIFIED = 0;  // Unspecified action enum.
     NO_ACTION = 1;           // Referential checks only; default if unspecified.
     CASCADE = 3;             // Constrained rows updated or deleted.
+    SET_NULL = 4;            // Constrained rows set to NULL.
   }
   optional Action on_update = 6;
   optional Action on_delete = 7;

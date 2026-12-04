@@ -474,6 +474,181 @@ ALTER DATABASE db SET OPTIONS (default_time_zone = 1)
                        HasSubstr("Unexpected value for option")));
 }
 
+TEST(ParseAlterDatabase, SetDefaultTransactionIsolationDisabled) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = false;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_transaction_isolation = 'serializable')
+  )";
+  EXPECT_THAT(
+      ParseDDLStatement(ddl),
+      StatusIs(StatusCode::kInvalidArgument,
+               HasSubstr("Option: default_transaction_isolation is unknown")));
+}
+
+TEST(ParseAlterDatabase, SetDefaultTransactionIsolation) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = true;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_transaction_isolation = 'serializable')
+  )";
+  DDLStatement statement;
+  GOOGLESQL_EXPECT_OK(ParseDDLStatement(ddl, &statement));
+  EXPECT_THAT(statement, test::EqualsProto(
+                             R"pb(alter_database {
+                                    set_options {
+                                      options {
+                                        option_name: "default_isolation_level"
+                                        string_value: "serializable"
+                                      }
+                                    }
+                                    db_name: "db"
+                                  })pb"));
+}
+
+TEST(ParseAlterDatabase, SetDefaultTransactionIsolationCaseInsensitive) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = true;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_transaction_isolation = 'REPEATABLE READ')
+  )";
+  DDLStatement statement;
+  GOOGLESQL_EXPECT_OK(ParseDDLStatement(ddl, &statement));
+  EXPECT_THAT(statement, test::EqualsProto(
+                             R"pb(alter_database {
+                                    set_options {
+                                      options {
+                                        option_name: "default_isolation_level"
+                                        string_value: "repeatable read"
+                                      }
+                                    }
+                                    db_name: "db"
+                                  })pb"));
+}
+
+TEST(ParseAlterDatabase, SetDefaultTransactionIsolationNull) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = true;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_transaction_isolation = NULL)
+  )";
+  DDLStatement statement;
+  GOOGLESQL_EXPECT_OK(ParseDDLStatement(ddl, &statement));
+  EXPECT_THAT(statement, test::EqualsProto(
+                             R"pb(alter_database {
+                                    set_options {
+                                      options {
+                                        option_name: "default_isolation_level"
+                                        null_value: true
+                                      }
+                                    }
+                                    db_name: "db"
+                                  })pb"));
+}
+
+TEST(ParseAlterDatabase, InvalidDefaultTransactionIsolation) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = true;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_transaction_isolation = 1)
+  )";
+  EXPECT_THAT(ParseDDLStatement(ddl),
+              StatusIs(StatusCode::kInvalidArgument,
+                       HasSubstr("Unexpected value for option")));
+}
+
+TEST(ParseAlterDatabase, SetDefaultReadLockModeDisabled) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = false;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_read_lock_mode = 'optimistic')
+  )";
+  EXPECT_THAT(ParseDDLStatement(ddl),
+              StatusIs(StatusCode::kInvalidArgument,
+                       HasSubstr("Option: default_read_lock_mode is unknown")));
+}
+
+TEST(ParseAlterDatabase, SetDefaultReadLockMode) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = true;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_read_lock_mode = 'optimistic')
+  )";
+  DDLStatement statement;
+  GOOGLESQL_EXPECT_OK(ParseDDLStatement(ddl, &statement));
+  EXPECT_THAT(statement, test::EqualsProto(
+                             R"pb(alter_database {
+                                    set_options {
+                                      options {
+                                        option_name: "default_read_lock_mode"
+                                        string_value: "optimistic"
+                                      }
+                                    }
+                                    db_name: "db"
+                                  })pb"));
+}
+
+TEST(ParseAlterDatabase, SetDefaultReadLockModeCaseInsensitive) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = true;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_read_lock_mode = 'Optimistic')
+  )";
+  DDLStatement statement;
+  GOOGLESQL_EXPECT_OK(ParseDDLStatement(ddl, &statement));
+  EXPECT_THAT(statement, test::EqualsProto(
+                             R"pb(alter_database {
+                                    set_options {
+                                      options {
+                                        option_name: "default_read_lock_mode"
+                                        string_value: "optimistic"
+                                      }
+                                    }
+                                    db_name: "db"
+                                  })pb"));
+}
+
+TEST(ParseAlterDatabase, SetDefaultReadLockModeNull) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = true;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_read_lock_mode = NULL)
+  )";
+  DDLStatement statement;
+  GOOGLESQL_EXPECT_OK(ParseDDLStatement(ddl, &statement));
+  EXPECT_THAT(statement, test::EqualsProto(
+                             R"pb(alter_database {
+                                    set_options {
+                                      options {
+                                        option_name: "default_read_lock_mode"
+                                        null_value: true
+                                      }
+                                    }
+                                    db_name: "db"
+                                  })pb"));
+}
+
+TEST(ParseAlterDatabase, InvalidDefaultReadLockMode) {
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_default_isolation_level_read_lock_mode = true;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  absl::string_view ddl = R"(
+ALTER DATABASE db SET OPTIONS (default_read_lock_mode = 1)
+  )";
+  EXPECT_THAT(ParseDDLStatement(ddl),
+              StatusIs(StatusCode::kInvalidArgument,
+                       HasSubstr("Unexpected value for option")));
+}
+
 TEST(ParseAlterDatabase, Invalid_EmptyString) {
   absl::string_view ddl = R"(
     ALTER DATABASE db SET OPTIONS ( default_leader = '' )
@@ -1232,6 +1407,70 @@ TEST(ParseCreateTable, CanParseAlterTableAddForeignKeyWithDeleteCascadeAction) {
                           referenced_column_name: "Y"
                           enforced: true
                           on_delete: CASCADE
+                        }
+                      }
+                    }
+                  )pb")));
+}
+
+TEST(ParseCreateTable, CanParseCreateTableWithForeignKeyDeleteSetNullAction) {
+  EXPECT_THAT(ParseDDLStatement(
+                  R"sql(
+                    CREATE TABLE T (
+                      A INT64,
+                      B STRING(MAX),
+                      CONSTRAINT FK_UXY FOREIGN KEY (B, A)
+                      REFERENCES U (X, Y) ON DELETE SET NULL,
+                    ) PRIMARY KEY (A)
+                  )sql"),
+              IsOkAndHolds(test::EqualsProto(
+                  R"pb(
+                    create_table {
+                      table_name: "T"
+                      column {
+                        column_name: "A"
+                        type: INT64
+                      }
+                      column {
+                        column_name: "B"
+                        type: STRING
+                      }
+                      primary_key {
+                        key_name: "A"
+                      }
+                      foreign_key {
+                        constraint_name: "FK_UXY"
+                        constrained_column_name: "B"
+                        constrained_column_name: "A"
+                        referenced_table_name: "U"
+                        referenced_column_name: "X"
+                        referenced_column_name: "Y"
+                        enforced: true
+                        on_delete: SET_NULL
+                      }
+                    }
+                  )pb")));
+}
+
+TEST(ParseCreateTable, CanParseAlterTableAddForeignKeyWithDeleteSetNullAction) {
+  EXPECT_THAT(ParseDDLStatement(
+                  R"sql(
+                    ALTER TABLE T ADD FOREIGN KEY (B, A)
+                    REFERENCES U (X, Y) ON DELETE SET NULL
+                  )sql"),
+              IsOkAndHolds(test::EqualsProto(
+                  R"pb(
+                    alter_table {
+                      table_name: "T"
+                      add_foreign_key {
+                        foreign_key {
+                          constrained_column_name: "B"
+                          constrained_column_name: "A"
+                          referenced_table_name: "U"
+                          referenced_column_name: "X"
+                          referenced_column_name: "Y"
+                          enforced: true
+                          on_delete: SET_NULL
                         }
                       }
                     }

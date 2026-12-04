@@ -36,6 +36,7 @@
 
 #include "googlesql/base/logging.h"
 #include "googlesql/public/catalog.h"
+#include "googlesql/public/types/type_factory.h"
 #include "absl/time/time.h"
 #include "third_party/spanner_pg/interface/engine_builtin_function_catalog.h"
 #include "third_party/spanner_pg/interface/memory_reservation_manager.h"
@@ -106,6 +107,7 @@ class SpangresTranslatorTestWrapper {
         interfaces::TranslateQueryParamsBuilder(
             sql, Parser(), engine_provided_catalog, std::move(function_catalog))
             .SetAnalyzerOptions(options)
+            .SetTypeFactory(&type_factory_)
             .SetMemoryReservationManager(
                 std::make_unique<StubMemoryReservationManager>())
             .SetPGQueryCallback(std::move(pg_query_callback))
@@ -126,6 +128,7 @@ class SpangresTranslatorTestWrapper {
             /*engine_builtin_function_catalog=*/
             test::GetSpangresTestBuiltinFunctionCatalog(options.language()))
             .SetAnalyzerOptions(options)
+            .SetTypeFactory(&type_factory_)
             .Build());
   }
 
@@ -143,6 +146,7 @@ class SpangresTranslatorTestWrapper {
             /*engine_builtin_function_catalog=*/
             test::GetSpangresTestBuiltinFunctionCatalog(options.language()))
             .SetAnalyzerOptions(options)
+            .SetTypeFactory(&type_factory_)
             .Build(),
         table_name);
   }
@@ -159,6 +163,7 @@ class SpangresTranslatorTestWrapper {
             /*engine_builtin_function_catalog=*/
             test::GetSpangresTestBuiltinFunctionCatalog(options.language()))
             .SetAnalyzerOptions(options)
+            .SetTypeFactory(&type_factory_)
             .Build());
   }
 
@@ -176,6 +181,7 @@ class SpangresTranslatorTestWrapper {
             /*engine_builtin_function_catalog=*/
             test::GetSpangresTestBuiltinFunctionCatalog(options.language()))
             .SetAnalyzerOptions(options)
+            .SetTypeFactory(&type_factory_)
             .Build(),
         table_name);
   }
@@ -196,6 +202,7 @@ class SpangresTranslatorTestWrapper {
         interfaces::TranslateQueryParamsBuilder(
             sql, Parser(), engine_provided_catalog, std::move(function_catalog))
             .SetAnalyzerOptions(options)
+            .SetTypeFactory(&type_factory_)
             .SetMemoryReservationManager(
                 std::make_unique<StubMemoryReservationManager>())
             .SetParserStatisticsCallback(std::move(parser_statistics_callback))
@@ -215,6 +222,7 @@ class SpangresTranslatorTestWrapper {
             /*engine_builtin_function_catalog=*/
             test::GetSpangresTestBuiltinFunctionCatalog(options.language()))
             .SetAnalyzerOptions(options)
+            .SetTypeFactory(&type_factory_)
             .SetMemoryReservationManager(
                 std::make_unique<StubMemoryReservationManager>())
             .Build());
@@ -236,6 +244,7 @@ class SpangresTranslatorTestWrapper {
         interfaces::TranslateQueryParamsBuilder(
             sql, Parser(), engine_provided_catalog, std::move(function_catalog))
             .SetAnalyzerOptions(options)
+            .SetTypeFactory(&type_factory_)
             .SetMemoryReservationManager(
                 std::make_unique<StubMemoryReservationManager>())
             .SetParserStatisticsCallback(std::move(parser_statistics_callback))
@@ -255,6 +264,7 @@ class SpangresTranslatorTestWrapper {
             /*engine_builtin_function_catalog=*/
             test::GetSpangresTestBuiltinFunctionCatalog(options.language()))
             .SetAnalyzerOptions(options)
+            .SetTypeFactory(&type_factory_)
             .SetMemoryReservationManager(
                 std::make_unique<StubMemoryReservationManager>())
             .Build());
@@ -265,6 +275,7 @@ class SpangresTranslatorTestWrapper {
  private:
   std::unique_ptr<interfaces::ParserInterface> parser_;
   interfaces::ParserInterface* parser_raw_;
+  googlesql::TypeFactory type_factory_;
   std::unique_ptr<interfaces::SpangresTranslatorInterface> translator_;
 };
 

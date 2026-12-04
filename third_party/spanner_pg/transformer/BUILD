@@ -177,6 +177,7 @@ cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_absl//absl/types:span",
         "@com_google_googlesql//googlesql/public:analyzer_options",
+        "@com_google_googlesql//googlesql/public:type",
     ],
 )
 
@@ -325,6 +326,7 @@ cc_test(
         "@com_google_absl//absl/status",
         "@com_google_googlesql//googlesql/base/testing:status_matchers",
         "@com_google_googlesql//googlesql/public:analyzer_options",
+        "@com_google_googlesql//googlesql/public:type",
         "@com_google_googlesql//googlesql/resolved_ast",
         "@com_google_googletest//:gtest",
     ],

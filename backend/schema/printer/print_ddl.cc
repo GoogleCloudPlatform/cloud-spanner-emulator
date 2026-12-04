@@ -423,10 +423,12 @@ std::string PrintChangeStream(const ChangeStream* change_stream) {
               }));
     }
   }
-  // Options with null values shouldn't be printed out.
-  if (change_stream->HasExplicitValidOptions()) {
+  // Only options that are set are printed; an option set to NULL is not set.
+  const ::google::protobuf::RepeatedPtrField<ddl::SetOption> options =
+      change_stream->options();
+  if (!options.empty()) {
     absl::StrAppend(&change_stream_string, " ", "OPTIONS ( ",
-                    PrintOptions(change_stream->options()), " )");
+                    PrintOptions(options), " )");
   }
 
   return change_stream_string;
@@ -1010,6 +1012,9 @@ absl::StatusOr<std::vector<std::string>> PrintDDLStatements(
   if (options != nullptr) {
     for (const auto& option : options->options()) {
       std::string option_name = option.option_name();
+      if (option_name == ddl::kInternalDefaultIsolationLevelOptionName) {
+        option_name = ddl::kDefaultTransactionIsolationOptionName;
+      }
       statements.push_back(absl::Substitute(
           "ALTER DATABASE $0 SET OPTIONS ($1 = '$2')", options->Name(),
           option_name, option.string_value()));

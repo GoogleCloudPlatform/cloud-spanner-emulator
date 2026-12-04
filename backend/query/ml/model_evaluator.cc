@@ -24,7 +24,9 @@
 #include <vector>
 
 #include "googlesql/public/catalog.h"
+#include "googlesql/public/functions/json.h"
 #include "googlesql/public/json_value.h"
+#include "googlesql/public/types/struct_type.h"
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/value.h"
@@ -32,6 +34,8 @@
 #include "absl/flags/flag.h"
 #include "absl/memory/memory.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -39,8 +43,10 @@
 #include "backend/query/queryable_model.h"
 #include "backend/query/remote_udf/remote_udf_evaluator.h"
 #include "backend/schema/catalog/model.h"
+#include "common/errors.h"
 #include "googlesql/base/ret_check.h"
 #include "googlesql/base/status_macros.h"
+#include "farmhash.h"
 
 namespace google::spanner::emulator::backend {
 
@@ -220,6 +226,69 @@ absl::Status DefaultPgPredict(absl::string_view endpoint,
   return absl::OkStatus();
 }
 
+// The local AI.EMBED_ARRAY fake below mirrors the embedContent fake used by
+// Spanner's own tests (mini-Spanner).
+constexpr int32_t kDefaultEmbeddingDimension = 2;
+constexpr absl::string_view kOutputDimensionality = "output_dimensionality";
+
+// Reads output_dimensionality from the optional AI.EMBED_ARRAY model_params
+// STRUCT.
+absl::StatusOr<int32_t> GetOutputDimensionality(
+    const googlesql::Value& model_params) {
+  if (!model_params.is_valid() || model_params.is_null()) {
+    return kDefaultEmbeddingDimension;
+  }
+  GOOGLESQL_RET_CHECK(model_params.type()->IsStruct());
+  const googlesql::StructType* struct_type = model_params.type()->AsStruct();
+  const googlesql::Value* field_value = nullptr;
+  for (int i = 0; i < struct_type->num_fields(); ++i) {
+    if (struct_type->field(i).name == kOutputDimensionality) {
+      field_value = &model_params.field(i);
+      break;
+    }
+  }
+  if (field_value == nullptr || field_value->is_null()) {
+    return kDefaultEmbeddingDimension;
+  }
+
+  absl::StatusOr<googlesql::JSONValue> json =
+      RemoteUdfProtocol::ToJson(*field_value);
+  if (!json.ok()) {
+    return error::MlFieldTypeMismatch(kOutputDimensionality, "an integer");
+  }
+  googlesql::JSONValueConstRef json_ref = json->GetConstRef();
+  int32_t dimension = 0;
+  if (json_ref.IsString()) {
+    if (!absl::SimpleAtoi(json_ref.GetString(), &dimension)) {
+      return error::MlFieldTypeMismatch(kOutputDimensionality, "an integer");
+    }
+  } else {
+    absl::StatusOr<int32_t> number =
+        googlesql::functions::ConvertJsonToInt32(json_ref);
+    if (!number.ok()) {
+      return error::MlFieldTypeMismatch(kOutputDimensionality, "an integer");
+    }
+    dimension = *number;
+  }
+  return dimension > 0 ? dimension : kDefaultEmbeddingDimension;
+}
+
+// Returns a deterministic fake embedding of content: consecutive values in
+// [1, 100] starting at an offset derived from a fingerprint of content.
+absl::StatusOr<googlesql::Value> DefaultEmbed(
+    absl::string_view content, const googlesql::Value& model_params) {
+  GOOGLESQL_ASSIGN_OR_RETURN(int32_t dimension, GetOutputDimensionality(model_params));
+  const uint64_t hash = farmhash::Fingerprint64(content);
+  std::vector<googlesql::Value> values;
+  values.reserve(dimension);
+  for (int32_t i = 0; i < dimension; ++i) {
+    values.push_back(googlesql::Value::Float(
+        static_cast<float>((hash + static_cast<uint64_t>(i)) % 100 + 1)));
+  }
+  return googlesql::Value::MakeArray(googlesql::types::FloatArrayType(),
+                                     std::move(values));
+}
+
 }  // namespace
 
 absl::Status ModelEvaluator::Predict(
@@ -296,6 +365,16 @@ std::unique_ptr<QueryableModel> ModelEvaluator::GetDefaultLlmModel() {
           /*default_batch_size=*/std::nullopt)));
 
   return std::make_unique<QueryableModel>(kDefaultLlmModel->get());
+}
+
+absl::StatusOr<googlesql::Value> ModelEvaluator::Embed(
+    const googlesql::Model* model, absl::string_view content,
+    const googlesql::Value& model_params) {
+  GOOGLESQL_RET_CHECK_NE(model, nullptr);
+  GOOGLESQL_RET_CHECK(model->Is<QueryableModel>());
+  // TODO: Forward the request to the model endpoint when
+  // --remote_functions_host_port is set, as Predict does.
+  return DefaultEmbed(content, model_params);
 }
 
 }  // namespace google::spanner::emulator::backend

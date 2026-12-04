@@ -53,6 +53,7 @@
 #include "absl/strings/substitute.h"
 #include "third_party/spanner_pg/ddl/ddl_translator.h"
 #include "third_party/spanner_pg/ddl/translation_utils.h"
+#include "third_party/spanner_pg/errors/error_catalog.h"
 #include "third_party/spanner_pg/postgres_includes/all.h"
 #include "third_party/spanner_pg/util/nodetag_to_string.h"
 #include "third_party/spanner_pg/util/pg_list_iterators.h"
@@ -919,7 +920,9 @@ absl::Status ValidateParseTreeNode(const AlterTableStmt& node,
   // `objtype` defines the type of object to alter (and the type of ALTER, e.g.
   // ALTER TABLE, ALTER INDEX, ALTER VIEW, etc.). Only tables or indexes are
   // supported (e.g. only ALTER TABLE).
-  if (!(node.objtype == OBJECT_TABLE || node.objtype == OBJECT_INDEX)) {
+  if (!(node.objtype == OBJECT_TABLE ||
+        node.objtype == OBJECT_INDEX
+        )) {
     return UnsupportedTranslationError(
         "Object type is not supported in <ALTER> statement.");
   }
@@ -962,6 +965,7 @@ absl::Status ValidateParseTreeNode(const DropStmt& node,
       node.removeType != OBJECT_SCHEMA && node.removeType != OBJECT_VIEW &&
       node.removeType != OBJECT_CHANGE_STREAM &&
       node.removeType != OBJECT_SEQUENCE &&
+
       node.removeType != OBJECT_FUNCTION
       && node.removeType != OBJECT_DATA_PLACEMENT
       && node.removeType != OBJECT_SEARCH_INDEX &&
@@ -1052,7 +1056,8 @@ absl::Status ValidateParseTreeNode(const DropStmt& node,
         << "Empty object name to drop provided.";
     if (node.removeType == OBJECT_TABLE || node.removeType == OBJECT_INDEX ||
         node.removeType == OBJECT_FUNCTION ||
-        node.removeType == OBJECT_VIEW || node.removeType == OBJECT_SEQUENCE) {
+        node.removeType == OBJECT_VIEW || node.removeType == OBJECT_SEQUENCE
+    ) {
       if (list_length(object_to_drop_list) > 2) {
         return UnsupportedTranslationError(
             "Object name catalog qualifiers are not supported in <DROP> "
@@ -1386,6 +1391,50 @@ absl::Status ValidateParseTreeNode(const AlterSeqStmt& node,
   return absl::OkStatus();
 }
 
+absl::Status ValidateParseTreeNode(const ReindexStmt& node,
+                                   const TranslationOptions& options) {
+  if (!options.enable_vector_index_rebuild) {
+    return UnsupportedTranslationError("<REINDEX> is not supported.");
+  }
+
+  AssertPGNodeConsistsOf(node, FieldTypeChecker<ReindexObjectType>(node.kind),
+                         FieldTypeChecker<RangeVar*>(node.relation),
+                         FieldTypeChecker<const char*>(node.name),
+                         FieldTypeChecker<List*>(node.params));
+
+  GOOGLESQL_RET_CHECK_EQ(node.type, T_ReindexStmt);
+
+  // We only support REINDEX INDEX CONCURRENTLY for vector index.
+  if (node.kind != REINDEX_OBJECT_INDEX) {
+    return UnsupportedTranslationError("Only <REINDEX INDEX> is supported.");
+  }
+
+  // `relation` defines the object to reindex.
+  GOOGLESQL_RET_CHECK_NE(node.relation, nullptr);
+
+  bool concurrent = false;
+  if (node.params != nullptr) {
+    for (int i = 0; i < node.params->length; ++i) {
+      GOOGLESQL_ASSIGN_OR_RETURN(const DefElem* def_elem,
+                       (GetListItemAsNode<DefElem, T_DefElem>(node.params, i)));
+      if (strcmp(def_elem->defname, "concurrently") == 0) {
+        concurrent = true;
+      } else {
+        return UnsupportedTranslationError(absl::Substitute(
+            "Option '$0' is not supported in <REINDEX> statement.",
+            def_elem->defname));
+      }
+    }
+  }
+
+  if (!concurrent) {
+    return UnsupportedTranslationError(
+        "<REINDEX INDEX> must specify CONCURRENTLY.");
+  }
+
+  return absl::OkStatus();
+}
+
 absl::Status ValidateParseTreeNode(const RenameStmt& node,
                                    const TranslationOptions& options) {
   // Make sure that if RenameStmt structure changes we update the translator.
@@ -1652,6 +1701,11 @@ absl::Status ValidateParseTreeNode(const CreateFunctionStmt& node) {
         "supported.");
   }
 
+  if (list_length(node.parameters) > FUNC_MAX_ARGS) {
+    return ::spangres::too_many_arguments::FunctionsCannotHaveMoreThanMaxArgs(
+        absl::StrCat(FUNC_MAX_ARGS));
+  }
+
   for (FunctionParameter* parameter :
        StructList<FunctionParameter*>(node.parameters)) {
     GOOGLESQL_RETURN_IF_ERROR(ValidateParseTreeNode(*parameter));
@@ -1853,7 +1907,8 @@ absl::Status ValidateParseTreeNode(const CreateQueueStmt& node,
                          FieldTypeChecker<List*>(node.options),
                          FieldTypeChecker<bool>(node.if_not_exists),
                          FieldTypeChecker<InterleaveSpec*>(node.interleavespec),
-                         FieldTypeChecker<Ttl*>(node.ttl));
+                         FieldTypeChecker<Ttl*>(node.ttl)
+  );
 
   // `queue` defines the name of the new queue.
   GOOGLESQL_RET_CHECK_NE(node.queue, nullptr);
@@ -2016,11 +2071,14 @@ absl::Status ValidateParseTreeNode(const AlterQueueStmt& node) {
 
   AssertPGNodeConsistsOf(node, FieldTypeChecker<RangeVar*>(node.queue),
                          FieldTypeChecker<List*>(node.options),
-                         FieldTypeChecker<bool>(node.missing_ok));
+                         FieldTypeChecker<bool>(node.missing_ok)
+  );
 
   // `queue` defines the name of the queue to alter.
   GOOGLESQL_RET_CHECK_NE(node.queue, nullptr);
   GOOGLESQL_RETURN_IF_ERROR(ValidateParseTreeNode(*node.queue, "ALTER QUEUE"));
+
+  GOOGLESQL_RET_CHECK(!IsListEmpty(node.options));
 
   if (node.missing_ok) {
     return UnsupportedTranslationError(
@@ -2549,6 +2607,108 @@ absl::Status ValidateParseTreeNode(const GrantRoleStmt& node) {
   return absl::OkStatus();
 }
 
+absl::Status ValidateVectorIndexParseTreeNode(
+    const IndexStmt& node, const TranslationOptions& options) {
+  if (!options.enable_vector_index) {
+    return UnsupportedTranslationError(
+        "Vector indexes are not supported in <CREATE INDEX> statement.");
+  }
+
+  // `idxname` defines the name of the index.
+  if (node.idxname == nullptr || *node.idxname == '\0') {
+    return UnsupportedTranslationError(
+        "Index name is mandatory in <CREATE INDEX> statement.");
+  }
+
+  // `relation` defines a table to build index on.
+  GOOGLESQL_RET_CHECK_NE(node.relation, nullptr);
+  GOOGLESQL_RETURN_IF_ERROR(ValidateParseTreeNode(*node.relation, "CREATE INDEX"));
+
+  if (node.relation->schemaname != nullptr) {
+    return UnsupportedTranslationError(
+        "Named schema is not supported in <CREATE INDEX> statement for vector "
+        "indexes.");
+  }
+
+  // `tablespace` defines space in which to create the index. Setting this is
+  // not supported.
+  if (node.tableSpace != nullptr) {
+    return UnsupportedTranslationError(
+        "Tablespaces are not supported in <CREATE INDEX> statement.");
+  }
+
+  // `indexParams` defines the columns to index.
+  GOOGLESQL_RET_CHECK(!IsListEmpty(node.indexParams));
+
+  // `indexIncludingParams` defines columns provided in INCLUDE clause. They are
+  // additional columns store with index columns not used for search. They are
+  // optional and will be translated into Spanner STORING clause if present.
+
+  // `interleavespec` defines index placement/interleave information.
+  if (node.interleavespec != nullptr) {
+    return UnsupportedTranslationError(
+        "Interleaving is not supported in <CREATE INDEX> statement for "
+        "vector indexes.");
+  }
+
+  // `excludeOpNames` defines exclusion operator name. This is used during
+  // analyzer phase internally when analyzing exclustion constraint.
+  GOOGLESQL_RET_CHECK_EQ(node.excludeOpNames, nullptr);
+
+  // `idxcomment` defines the comment for an index. The value is from catalog,
+  // not used by parser.
+  GOOGLESQL_RET_CHECK_EQ(node.idxcomment, nullptr);
+
+  // `indexOid` defines the OID of the index. This is used during analyzer phase
+  // internally.
+  GOOGLESQL_RET_CHECK_EQ(node.indexOid, InvalidOid);
+
+  // `oldNode` defines the object id on storage layer. This is used in PG
+  // analyzer phase internally.
+  GOOGLESQL_RET_CHECK_EQ(node.oldNumber, InvalidOid);
+
+  // `oldCreateSubid` and `oldFirstRelfilenodeSubid` define the object id on
+  // storage layer of an existed index. They are used in PG analyzer phase
+  // internally.
+  GOOGLESQL_RET_CHECK_EQ(node.oldCreateSubid, InvalidSubTransactionId);
+  GOOGLESQL_RET_CHECK_EQ(node.oldFirstRelfilelocatorSubid, InvalidSubTransactionId);
+
+  // `unique` defines if index should be UNIQUE.
+
+  // `primary`, `isconstraint`, `deferrable` and `initdeferred` define the
+  // properties of the index created internally by PG analyzer for constraints
+  // e.g. PRIMARY KEY/UNIQUE. They are not used for parser phase and set to
+  // `false` by default.
+  GOOGLESQL_RET_CHECK(!node.primary);       // is index a primary key?
+  GOOGLESQL_RET_CHECK(!node.isconstraint);  // is it for a pkey/unique constraint?
+  GOOGLESQL_RET_CHECK(!node.deferrable);    // is the constraint DEFERRABLE?
+  GOOGLESQL_RET_CHECK(!node.initdeferred);  // is the constraint INITIALLY DEFERRED?
+
+  // `transformed` defines the state whether an index has been processed
+  // internally by PG's analyzer. It is `false` during parsing phase.
+  GOOGLESQL_RET_CHECK(!node.transformed);
+
+  // `concurrent` defines the way to build up index concurrently or not.
+  // This is not supported.
+  if (node.concurrent) {
+    return UnsupportedTranslationError(
+        "Concurrent index creation is not supported in <CREATE INDEX> "
+        "statement.");
+  }
+
+  // `if_not_exists` is set if IF NOT EXISTS clause is present. Not supported.
+  if (node.if_not_exists && !options.enable_if_not_exists) {
+    return UnsupportedTranslationError(
+        "<IF NOT EXISTS> is not supported in <CREATE INDEX> statement.");
+  }
+
+  // `reset_default_tblspc` defines a boolean to reset default table space.
+  // This is not supported, default value is false.
+  GOOGLESQL_RET_CHECK(!node.reset_default_tblspc);
+
+  return absl::OkStatus();
+}
+
 absl::Status ValidateParseTreeNode(const IndexStmt& node,
                                    const TranslationOptions& options) {
   // Make sure that if IndexStmt structure changes we update the translator.
@@ -2582,6 +2742,11 @@ absl::Status ValidateParseTreeNode(const IndexStmt& node,
       FieldTypeChecker<bool>(node.reset_default_tblspc));
 
   GOOGLESQL_RET_CHECK_EQ(node.type, T_IndexStmt);
+
+  bool is_vector_index = strcmp(node.accessMethod, VECTOR_INDEX_TYPE) == 0;
+  if (is_vector_index) {
+    return ValidateVectorIndexParseTreeNode(node, options);
+  }
 
   // `idxname` defines the name of the index.
   if (node.idxname == nullptr || *node.idxname == '\0') {

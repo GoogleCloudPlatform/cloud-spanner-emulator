@@ -873,6 +873,11 @@ NamedCallMatchFound(Oid proc_oid, int nargs, List *argnames,
 	ListCell   *lc;
 
 	Assert(argnames != NIL);
+	// SPANGRES BEGIN
+	if (numposargs < 0 || pronargs < 0 || pronargs > FUNC_MAX_ARGS ||
+		nargs > pronargs)
+		return false;
+	// SPANGRES END
 	Assert(numposargs >= 0);
 	Assert(nargs <= pronargs);
 
@@ -917,6 +922,10 @@ NamedCallMatchFound(Oid proc_oid, int nargs, List *argnames,
 				 p_argmodes[i] != FUNC_PARAM_INOUT &&
 				 p_argmodes[i] != FUNC_PARAM_VARIADIC))
 				continue;
+			// SPANGRES BEGIN
+			if (pp >= pronargs)
+				return false;
+			// SPANGRES END
 			if (p_argnames[i] && strcmp(p_argnames[i], argname) == 0)
 			{
 				/* fail if argname matches a positional argument */
@@ -1078,6 +1087,8 @@ FuncnameGetCandidates(List *names, int nargs, List *argnames,
 		const FormData_pg_proc* procform = proc_list[proc_index];
 
 		int pronargs = procform->pronargs;
+		if (pronargs < 0 || pronargs > FUNC_MAX_ARGS)
+			continue;
 		bool variadic = false;
 		bool use_defaults = false;
 		Oid va_elem_type = InvalidOid;

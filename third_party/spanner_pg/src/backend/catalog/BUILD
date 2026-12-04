@@ -203,7 +203,7 @@ genrule(
     # included first.  Otherwise genbki.pl will not link
     # B back to A.
     cmd = """\
-        $(location genbki.pl) --output=$(@D) --set-version=13 --include-path=third_party/spanner_pg/src/include \
+        perl $(location genbki.pl) --output=$(@D) --set-version=13 --include-path=third_party/spanner_pg/src/include \
             third_party/spanner_pg/src/include/catalog/pg_proc.h \
             third_party/spanner_pg/src/include/catalog/pg_type.h \
             third_party/spanner_pg/src/include/catalog/pg_attribute.h \

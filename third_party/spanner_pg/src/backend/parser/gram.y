@@ -348,7 +348,7 @@ static void incrementTypeCastCount(int position, core_yyscan_t yyscanner);
 		CreateMatViewStmt RefreshMatViewStmt CreateAmStmt
 		CreatePublicationStmt AlterPublicationStmt
 		CreateSubscriptionStmt AlterSubscriptionStmt DropSubscriptionStmt
-    CreateChangeStreamStmt AlterChangeStreamStmt
+		CreateChangeStreamStmt AlterChangeStreamStmt
 		// SPANGRES BEGIN
 		CreatePlacementStmt AlterPlacementStmt
 		CreateSearchIndexStmt AlterSearchIndexStmt
@@ -357,6 +357,7 @@ static void incrementTypeCastCount(int position, core_yyscan_t yyscanner);
     // SPANGRES BEGIN
     CreateQueueStmt AlterQueueStmt
     // SPANGRES END
+		// SPANGRES END
 
 %type <node>	select_no_parens select_with_parens select_clause
 				simple_select values_clause
@@ -777,14 +778,16 @@ static void incrementTypeCastCount(int position, core_yyscan_t yyscanner);
 	DETACH DICTIONARY DISABLE_P DISCARD DISTINCT DO DOCUMENT_P DOMAIN_P
 	DOUBLE_P DROP
 
-	EACH ELSE ENABLE_P ENCODING ENCRYPTED END_P ENUM_P ESCAPE EVENT EXCEPT
+	EACH
+	ELSE ENABLE_P ENCODING ENCRYPTED END_P ENUM_P ESCAPE EVENT EXCEPT
 	EXCLUDE EXCLUDING EXCLUSIVE EXECUTE EXISTS EXPLAIN EXPRESSION
 	EXTENSION EXTERNAL EXTRACT
 
 	FALSE_P FAMILY FETCH FILTER FINALIZE FIRST_P FLOAT_P FOLLOWING FOR
 	FORCE FOREIGN FORMAT FORWARD FREEZE FROM FULL FUNCTION FUNCTIONS
 
-	GENERATED GLOBAL GRANT GRANTED GREATEST GROUP_P GROUPING GROUPS
+	GENERATED GLOBAL GRANT GRANTED
+	GREATEST GROUP_P GROUPING GROUPS
 
 	HANDLER
 	HAVING HEADER_P HOLD HOUR_P
@@ -809,7 +812,8 @@ static void incrementTypeCastCount(int position, core_yyscan_t yyscanner);
 	MAPPING MATCH MATCHED MATERIALIZED MAXVALUE MERGE METHOD
 	MINUTE_P MINVALUE MODE MONTH_P MOVE
 
-	NAME_P NAMES NATIONAL NATURAL NCHAR NEW NEXT NFC NFD NFKC NFKD NO NONE
+	NAME_P NAMES NATIONAL NATURAL NCHAR NEW NEXT NFC NFD NFKC NFKD NO
+	NONE
 	NORMALIZE NORMALIZED
 	NOT NOTHING NOTIFY NOTNULL NOWAIT NULL_P NULLIF
 	NULLS_P NUMERIC
@@ -825,7 +829,9 @@ static void incrementTypeCastCount(int position, core_yyscan_t yyscanner);
 	// SPANGRES END
 	PLANS POLICY
 	POSITION PRECEDING PRECISION PRESERVE PREPARE PREPARED PRIMARY
-	PRIOR PRIVILEGES PROCEDURAL PROCEDURE PROCEDURES PROGRAM PUBLICATION
+	PRIOR PRIVILEGES PROCEDURAL PROCEDURE PROCEDURES
+	PROGRAM
+	PUBLICATION
 	// SPANGRES BEGIN
 	QUEUE
 	// SPANGRES END
@@ -833,14 +839,16 @@ static void incrementTypeCastCount(int position, core_yyscan_t yyscanner);
 	QUOTE
 
 	RANGE READ REAL REASSIGN RECHECK RECURSIVE REF_P REFERENCES REFERENCING
-	REFRESH REINDEX RELATIVE_P RELEASE RENAME REPEATABLE REPLACE REPLICA
+	REFRESH REINDEX
+	RELATIVE_P RELEASE RENAME REPEATABLE REPLACE REPLICA
 	RESET RESTART RESTRICT RETURN RETURNING RETURNS REVOKE RIGHT ROLE ROLLBACK ROLLUP
 	ROUTINE ROUTINES ROW ROWS RULE
 
 	SAVEPOINT SCALAR SCHEMA SCHEMAS SCROLL SEARCH SECOND_P SECURITY SELECT
 	SEQUENCE SEQUENCES
 	SERIALIZABLE SERVER SESSION SESSION_USER SET SETS SETOF SHARE SHOW
-	SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME SQL_P
+	SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME
+	SQL_P
 	// SPANGRES BEGIN
 	SSD_TO_HDD_SPILL_TIMESPAN
 	// SPANGRES END
@@ -866,7 +874,8 @@ static void incrementTypeCastCount(int position, core_yyscan_t yyscanner);
 	UNTIL UPDATE USER USING
 
 	VACUUM VALID VALIDATE VALIDATOR VALUE_P VALUES VARCHAR VARIADIC VARYING VECTOR
-	VERBOSE VERSION_P VIEW VIEWS VIRTUAL VOLATILE
+	VERBOSE VERSION_P
+	VIEW VIEWS VIRTUAL VOLATILE
 
 	WHEN WHERE WHITESPACE_P WINDOW WITH WITHIN WITHOUT WORK WRAPPER WRITE
 
@@ -1122,8 +1131,8 @@ stmt:
 			| CreateAsStmt
 			| CreateAssertionStmt
 			| CreateCastStmt
-      | CreateChangeStreamStmt
-      | AlterChangeStreamStmt
+			| CreateChangeStreamStmt
+			| AlterChangeStreamStmt
 			| CreateConversionStmt
 			| CreateDomainStmt
 			| CreateExtensionStmt
@@ -2190,7 +2199,7 @@ DiscardStmt:
 
 /*****************************************************************************
  *
- *	ALTER [ TABLE | INDEX | SEQUENCE | VIEW | MATERIALIZED VIEW | FOREIGN TABLE ] variations
+ *	ALTER [ TABLE | INDEX | PROJECTION | SEQUENCE | VIEW | MATERIALIZED VIEW | FOREIGN TABLE ] variations
  *
  * Note: we accept all subcommands for each of the variants, and sort
  * out what's really legal at execution time.
@@ -8858,14 +8867,17 @@ CreateFunctionStmt:
 					n->options = $8;
 					n->sql_body = $9;
 					// Spangres extract raw string from the ReturnStmt
-					int query_start_location = @9;
-					int query_end_location =
-							pg_yyget_extra(yyscanner)->current_yylloc;
-					n->routine_body_string =
-							pnstrdup(
-								pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf
-									+ query_start_location,
-								query_end_location - query_start_location);
+					if ($9 != NULL && @9 >= 0)
+					{
+						int query_start_location = @9;
+						int query_end_location =
+								pg_yyget_extra(yyscanner)->current_yylloc;
+						n->routine_body_string =
+								pnstrdup(
+									pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf
+										+ query_start_location,
+									query_end_location - query_start_location);
+					}
 					$$ = (Node *) n;
 				}
 			| CREATE opt_or_replace FUNCTION func_name func_args_with_defaults
@@ -8882,14 +8894,17 @@ CreateFunctionStmt:
 					n->options = $11;
 					n->sql_body = $12;
 					// Spangres extract raw string from the ReturnStmt
-					int query_start_location = @12;
-					int query_end_location =
-							pg_yyget_extra(yyscanner)->current_yylloc;
-					n->routine_body_string =
-							pnstrdup(
-								pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf
-									+ query_start_location,
-								query_end_location - query_start_location);
+					if ($12 != NULL && @12 >= 0)
+					{
+						int query_start_location = @12;
+						int query_end_location =
+								pg_yyget_extra(yyscanner)->current_yylloc;
+						n->routine_body_string =
+								pnstrdup(
+									pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf
+										+ query_start_location,
+									query_end_location - query_start_location);
+					}
 					$$ = (Node *) n;
 				}
 			| CREATE opt_or_replace FUNCTION func_name func_args_with_defaults
@@ -8905,14 +8920,17 @@ CreateFunctionStmt:
 					n->options = $6;
 					n->sql_body = $7;
 					// Spangres extract raw string for the ReturnStmt
-					int query_start_location = @7;
-					int query_end_location =
-							pg_yyget_extra(yyscanner)->current_yylloc;
-					n->routine_body_string =
-							pnstrdup(
-								pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf
-									+ query_start_location,
-								query_end_location - query_start_location);
+					if ($7 != NULL && @7 >= 0)
+					{
+						int query_start_location = @7;
+						int query_end_location =
+								pg_yyget_extra(yyscanner)->current_yylloc;
+						n->routine_body_string =
+								pnstrdup(
+									pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf
+										+ query_start_location,
+									query_end_location - query_start_location);
+					}
 					$$ = (Node *) n;
 				}
 			| CREATE opt_or_replace PROCEDURE func_name func_args_with_defaults
@@ -8928,14 +8946,17 @@ CreateFunctionStmt:
 					n->options = $6;
 					n->sql_body = $7;
 					// Spangres extract raw string from the ReturnStmt
-					int query_start_location = @7;
-					int query_end_location =
-							pg_yyget_extra(yyscanner)->current_yylloc;
-					n->routine_body_string =
-							pnstrdup(
-								pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf
-									+ query_start_location,
-								query_end_location - query_start_location);
+					if ($7 != NULL && @7 >= 0)
+					{
+						int query_start_location = @7;
+						int query_end_location =
+								pg_yyget_extra(yyscanner)->current_yylloc;
+						n->routine_body_string =
+								pnstrdup(
+									pg_yyget_extra(yyscanner)->core_yy_extra.scanbuf
+										+ query_start_location,
+									query_end_location - query_start_location);
+					}
 					$$ = (Node *) n;
 				}
 		;
@@ -11731,6 +11752,7 @@ CreateQueueStmt:
 					$$ = (Node *)n;
 				}
 			;
+
 /*
  * ALTER QUEUE [IF EXISTS] name SET OPTIONS ( options )
  */

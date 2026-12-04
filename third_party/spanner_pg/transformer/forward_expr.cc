@@ -511,18 +511,43 @@ ForwardTransformer::BuildGsqlResolvedExpr(
   if (!is_cast_function) {
     return BuildGsqlResolvedFunctionCall(func_expr, expr_transformer_info);
   } else {
-    // Validity check: The casting function has at most three arguments.
-    // The first is the input value. The second, if it exists, is an int4 which
-    // represents the typmod. The third, if it exists, is a boolean which
-    // indicates if the cast is explicit.
-    GOOGLESQL_RET_CHECK(list_length(func_expr.args) <= 3);
+    // Validity check: The casting function has at least one and at most three
+    // arguments. The first is the input value. The second, if it exists, is a
+    // non-null int4 constant representing the typmod. The third, if it exists,
+    // is a non-null boolean constant indicating if the cast is explicit.
+    GOOGLESQL_RET_CHECK(list_length(func_expr.args) >= 1 &&
+              list_length(func_expr.args) <= 3);
+    GOOGLESQL_RET_CHECK_NE(linitial(func_expr.args), nullptr);
     Node* argument = PostgresCastToNode(linitial(func_expr.args));
+    GOOGLESQL_RET_CHECK(internal::IsExpr(*argument));
     Const* typmod = nullptr;
-    Const* explicit_cast = nullptr;
     if (list_length(func_expr.args) >= 2) {
-      typmod = PostgresCastNode(Const, lsecond(func_expr.args));
+      GOOGLESQL_RET_CHECK_NE(lsecond(func_expr.args), nullptr);
+      Node* typmod_node = PostgresCastToNode(lsecond(func_expr.args));
+      if (!IsA(typmod_node, Const)) {
+        return absl::InvalidArgumentError(
+            "Cast function typmod argument must be a constant.");
+      }
+      typmod = PostgresCastNode(Const, typmod_node);
+      GOOGLESQL_RET_CHECK_EQ(typmod->consttype, INT4OID);
+      if (typmod->constisnull) {
+        return absl::InvalidArgumentError(
+            "Cast function typmod argument cannot be null.");
+      }
       if (list_length(func_expr.args) == 3) {
-        explicit_cast = PostgresCastNode(Const, lthird(func_expr.args));
+        GOOGLESQL_RET_CHECK_NE(lthird(func_expr.args), nullptr);
+        Node* explicit_cast_node = PostgresCastToNode(lthird(func_expr.args));
+        if (!IsA(explicit_cast_node, Const)) {
+          return absl::InvalidArgumentError(
+              "Cast function explicit cast flag argument must be a constant.");
+        }
+        const Const* explicit_cast =
+            PostgresCastNode(Const, explicit_cast_node);
+        GOOGLESQL_RET_CHECK_EQ(explicit_cast->consttype, BOOLOID);
+        if (explicit_cast->constisnull) {
+          return absl::InvalidArgumentError(
+              "Cast function explicit cast flag argument cannot be null.");
+        }
       }
     }
 
@@ -530,7 +555,6 @@ ForwardTransformer::BuildGsqlResolvedExpr(
     // VARCHAROID and NUMERICOID.
     int32_t typmod_value = -1;
     if (typmod != nullptr) {
-      GOOGLESQL_RET_CHECK_EQ(typmod->consttype, INT4OID);
       typmod_value = DatumGetInt32(typmod->constvalue);
       if (func_expr.funcresulttype != VARCHAROID &&
           func_expr.funcresulttype != NUMERICOID) {

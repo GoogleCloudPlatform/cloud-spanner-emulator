@@ -52,6 +52,7 @@ class ForeignKeyTest : public SchemaUpdaterTest {
   ForeignKeyTest()
       : flag_setter_({
             .enable_fk_delete_cascade_action = true,
+            .enable_fk_delete_set_null_action = true,
             .enable_fk_enforcement_option = true,
         }) {}
   const ScopedEmulatorFeatureFlagsSetter flag_setter_;
@@ -304,6 +305,107 @@ TEST_P(ForeignKeyTest, CreateTableWithForeignKeyAction) {
                               "IDX_T_X_Y_U_5AD6E41B495C5BB9", "CASCADE")));
 }
 
+TEST_P(ForeignKeyTest, CreateTableWithForeignKeyActionSetNull) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({
+                                        R"(CREATE TABLE T (
+                                             X INT64,
+                                             Y INT64,
+                                           ) PRIMARY KEY (X)
+                                           )",
+                                        R"(CREATE TABLE U (
+                                             K INT64,
+                                             A INT64,
+                                             B INT64,
+                                             CONSTRAINT C FOREIGN KEY (A, B)
+                                               REFERENCES T (X, Y)
+                                               ON DELETE SET NULL,
+                                           ) PRIMARY KEY (K)
+                                           )"}));
+
+  const Table* u = ASSERT_NOT_NULL(schema->FindTable("U"));
+  const ForeignKey* c = ASSERT_NOT_NULL(u->FindForeignKey("C"));
+  EXPECT_THAT(
+      c, IsForeignKeyOf(
+             u, BuildExpected(schema.get(), "C", "U", {"A", "B"},
+                              "IDX_U_A_B_N_8C11B65ACA7F01B9", "T", {"X", "Y"},
+                              "IDX_T_X_Y_U_5AD6E41B495C5BB9", "SET NULL")));
+}
+
+TEST_P(ForeignKeyTest,
+       CreateTableWithForeignKeyActionSetNullOnNotNullColumns_Fails) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  EXPECT_THAT(
+      CreateSchema({
+          R"(CREATE TABLE T (
+               X INT64,
+               Y INT64,
+             ) PRIMARY KEY (X)
+             )",
+          R"(CREATE TABLE U (
+               K INT64,
+               A INT64 NOT NULL,
+               B INT64,
+               CONSTRAINT C FOREIGN KEY (A, B)
+                 REFERENCES T (X, Y) ON DELETE SET NULL,
+             ) PRIMARY KEY (K)
+             )"}),
+      StatusIs(error::ForeignKeySetNullActionOnNotNullColumns("C", "U")));
+}
+
+TEST_P(ForeignKeyTest,
+       CreateTableWithForeignKeyActionSetNullOnGeneratedColumn_Fails) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  EXPECT_THAT(
+      CreateSchema({
+          R"(CREATE TABLE T (
+               X INT64,
+               Y INT64,
+             ) PRIMARY KEY (X)
+             )",
+          R"(CREATE TABLE U (
+               A INT64,
+               B INT64,
+               C INT64 AS (B + 1) STORED,
+               CONSTRAINT FK FOREIGN KEY (C) REFERENCES T (X)
+                 ON DELETE SET NULL,
+             ) PRIMARY KEY (A)
+             )"}),
+      StatusIs(error::ForeignKeySetNullActionOnGeneratedColumn("SET NULL")));
+}
+
+TEST_P(ForeignKeyTest,
+       CreateTableWithForeignKeyActionSetNullOnPrimaryKeyColumns_Fails) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  EXPECT_THAT(CreateSchema({
+                  R"(CREATE TABLE T (
+                       X INT64,
+                       Y INT64,
+                     ) PRIMARY KEY (X)
+                     )",
+                  R"(CREATE TABLE U (
+                       A INT64,
+                       B INT64,
+                       CONSTRAINT C FOREIGN KEY (A) REFERENCES T (X)
+                         ON DELETE SET NULL,
+                     ) PRIMARY KEY (A)
+                     )"}),
+              StatusIs(error::ForeignKeyOnDeleteActionUnsupportedOnKeyColumn(
+                  "SET NULL")));
+}
+
 TEST_P(ForeignKeyTest, CreateTableWithForeignKeyOnDeleteNoAction) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({
                                         R"(
@@ -349,6 +451,31 @@ TEST_P(ForeignKeyTest, CreateTableWithForeignKeyActionWhenFlagDisabled) {
       ) PRIMARY KEY (A)
     )"}),
               StatusIs(error::ForeignKeyOnDeleteActionUnsupported("CASCADE")));
+}
+
+TEST_P(ForeignKeyTest,
+       CreateTableWithForeignKeyActionSetNullWhenFlagDisabled_Fails) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_fk_delete_set_null_action = false;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  EXPECT_THAT(CreateSchema({
+                  R"(CREATE TABLE T (
+                       X INT64,
+                       Y INT64,
+                     ) PRIMARY KEY (X)
+                     )",
+                  R"(CREATE TABLE U (
+                       A INT64,
+                       B INT64,
+                       CONSTRAINT C FOREIGN KEY (A, B)
+                         REFERENCES T (X, Y) ON DELETE SET NULL,
+                     ) PRIMARY KEY (A)
+                     )"}),
+              StatusIs(error::ForeignKeyOnDeleteActionUnsupported("SET NULL")));
 }
 
 TEST_P(SchemaUpdaterTest,
@@ -513,6 +640,207 @@ TEST_P(ForeignKeyTest, AddForeignKeyAction) {
       c, IsForeignKeyOf(u, BuildExpected(schema.get(), "C", "U", {"A"}, "", "T",
                                          {"Y"}, "IDX_T_Y_U_3E1CA8A966CF5C7A",
                                          "CASCADE", /*enforced=*/true)));
+}
+
+TEST_P(ForeignKeyTest, AddForeignKeyActionSetNull) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({
+                                        R"(CREATE TABLE T (
+                                             X INT64,
+                                             Y INT64,
+                                           ) PRIMARY KEY (X)
+                                           )",
+                                        R"(CREATE TABLE U (
+                                             A INT64 NOT NULL,
+                                             B INT64,
+                                           ) PRIMARY KEY (A)
+                                           )",
+                                        R"(ALTER TABLE U ADD CONSTRAINT C
+                                             FOREIGN KEY (B) REFERENCES T (Y)
+                                             ON DELETE SET NULL
+                                           )"}));
+
+  const Table* u = ASSERT_NOT_NULL(schema->FindTable("U"));
+  const ForeignKey* c = ASSERT_NOT_NULL(u->FindForeignKey("C"));
+  EXPECT_THAT(
+      c, IsForeignKeyOf(u, BuildExpected(schema.get(), "C", "U", {"B"},
+                                         "IDX_U_B_N_DC7E529471D378CF", "T",
+                                         {"Y"}, "IDX_T_Y_U_3E1CA8A966CF5C7A",
+                                         "SET NULL", /*enforced=*/true)));
+}
+
+TEST_P(ForeignKeyTest, AddForeignKeyActionCascadeWhenSetNullExists) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({
+                                        R"(CREATE TABLE T (
+                                             X INT64,
+                                             Y INT64,
+                                           ) PRIMARY KEY (X)
+                                           )",
+                                        R"(CREATE TABLE U (
+                                             A INT64 NOT NULL,
+                                             B INT64,
+                                             CONSTRAINT C1 FOREIGN KEY (B)
+                                               REFERENCES T (Y)
+                                               ON DELETE SET NULL,
+                                           ) PRIMARY KEY (A)
+                                           )",
+                                        R"(ALTER TABLE U ADD CONSTRAINT C2
+                                             FOREIGN KEY (A) REFERENCES T (X)
+                                             ON DELETE CASCADE
+                                           )"}));
+
+  const Table* u = ASSERT_NOT_NULL(schema->FindTable("U"));
+  const ForeignKey* c1 = ASSERT_NOT_NULL(u->FindForeignKey("C1"));
+  EXPECT_THAT(
+      c1, IsForeignKeyOf(u, BuildExpected(schema.get(), "C1", "U", {"B"},
+                                          "IDX_U_B_N_DC7E529471D378CF", "T",
+                                          {"Y"}, "IDX_T_Y_U_3E1CA8A966CF5C7A",
+                                          "SET NULL", /*enforced=*/true)));
+  const ForeignKey* c2 = ASSERT_NOT_NULL(u->FindForeignKey("C2"));
+  EXPECT_THAT(
+      c2, IsForeignKeyOf(u, BuildExpected(schema.get(), "C2", "U", {"A"}, "",
+                                          "T", {"X"}, "", "CASCADE",
+                                          /*enforced=*/true)));
+}
+
+TEST_P(ForeignKeyTest, AddForeignKeyActionSetNullWhenCascadeExists) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto schema, CreateSchema({
+                                        R"(CREATE TABLE T (
+                                             X INT64,
+                                             Y INT64,
+                                           ) PRIMARY KEY (X)
+                                           )",
+                                        R"(CREATE TABLE U (
+                                             A INT64 NOT NULL,
+                                             B INT64,
+                                             CONSTRAINT C1 FOREIGN KEY (A)
+                                               REFERENCES T (X)
+                                               ON DELETE CASCADE,
+                                           ) PRIMARY KEY (A)
+                                           )",
+                                        R"(ALTER TABLE U ADD CONSTRAINT C2
+                                             FOREIGN KEY (B) REFERENCES T (Y)
+                                             ON DELETE SET NULL
+                                           )"}));
+
+  const Table* u = ASSERT_NOT_NULL(schema->FindTable("U"));
+  const ForeignKey* c1 = ASSERT_NOT_NULL(u->FindForeignKey("C1"));
+  EXPECT_THAT(
+      c1, IsForeignKeyOf(u, BuildExpected(schema.get(), "C1", "U", {"A"}, "",
+                                          "T", {"X"}, "", "CASCADE",
+                                          /*enforced=*/true)));
+  const ForeignKey* c2 = ASSERT_NOT_NULL(u->FindForeignKey("C2"));
+  EXPECT_THAT(
+      c2, IsForeignKeyOf(u, BuildExpected(schema.get(), "C2", "U", {"B"},
+                                          "IDX_U_B_N_DC7E529471D378CF", "T",
+                                          {"Y"}, "IDX_T_Y_U_3E1CA8A966CF5C7A",
+                                          "SET NULL", /*enforced=*/true)));
+}
+
+TEST_P(ForeignKeyTest, AddForeignKeyActionSetNullWithoutFlag_Fails) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  EmulatorFeatureFlags::Flags flags;
+  flags.enable_fk_delete_set_null_action = false;
+  test::ScopedEmulatorFeatureFlagsSetter setter(flags);
+  EXPECT_THAT(CreateSchema({
+                  R"(CREATE TABLE T (
+                       X INT64,
+                       Y INT64,
+                     ) PRIMARY KEY (X)
+                     )",
+                  R"(CREATE TABLE U (
+                       A INT64,
+                       B INT64,
+                       CONSTRAINT C FOREIGN KEY (B)
+                         REFERENCES T (Y) ON DELETE SET NULL,
+                     ) PRIMARY KEY (A)
+                     )"}),
+              StatusIs(error::ForeignKeyOnDeleteActionUnsupported("SET NULL")));
+}
+
+TEST_P(ForeignKeyTest, AddForeignKeyActionSetNullOnNotNullColumns_Fails) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  EXPECT_THAT(
+      CreateSchema({
+          R"(CREATE TABLE T (
+               X INT64,
+               Y INT64,
+             ) PRIMARY KEY (X)
+             )",
+          R"(CREATE TABLE U (
+               K INT64,
+               A INT64 NOT NULL,
+               B INT64,
+             ) PRIMARY KEY (K)
+             )",
+          R"(ALTER TABLE U ADD CONSTRAINT C
+               FOREIGN KEY (A, B) REFERENCES T (X, Y) ON DELETE SET NULL
+             )"}),
+      StatusIs(error::ForeignKeySetNullActionOnNotNullColumns("C", "U")));
+}
+
+TEST_P(ForeignKeyTest, AddForeignKeyActionSetNullOnGeneratedColumn_Fails) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  EXPECT_THAT(
+      CreateSchema({
+          R"(CREATE TABLE T (
+               X INT64,
+               Y INT64,
+             ) PRIMARY KEY (X)
+             )",
+          R"(CREATE TABLE U (
+               A INT64,
+               B INT64,
+               C INT64 AS (B + 1) STORED,
+             ) PRIMARY KEY (A)
+             )",
+          R"(ALTER TABLE U ADD CONSTRAINT FK
+               FOREIGN KEY (C) REFERENCES T (X) ON DELETE SET NULL
+             )"}),
+      StatusIs(error::ForeignKeySetNullActionOnGeneratedColumn("SET NULL")));
+}
+
+TEST_P(ForeignKeyTest, AddForeignKeyActionSetNullOnPrimaryKeyColumns_Fails) {
+  // TODO: Enable for POSTGRESQL.
+  if (GetParam() != GOOGLE_STANDARD_SQL) {
+    return;
+  }
+  EXPECT_THAT(CreateSchema({
+                  R"(CREATE TABLE T (
+                       X INT64,
+                       Y INT64,
+                     ) PRIMARY KEY (X)
+                     )",
+                  R"(CREATE TABLE U (
+                       A INT64,
+                       B INT64,
+                     ) PRIMARY KEY (A)
+                     )",
+                  R"(ALTER TABLE U ADD CONSTRAINT C
+                       FOREIGN KEY (A) REFERENCES T (X) ON DELETE SET NULL
+                     )"}),
+              StatusIs(error::ForeignKeyOnDeleteActionUnsupportedOnKeyColumn(
+                  "SET NULL")));
 }
 
 TEST_P(ForeignKeyTest, AddForeignKeyEnforcementOption) {

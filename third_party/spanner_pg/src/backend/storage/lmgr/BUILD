@@ -55,7 +55,7 @@ genrule(
         "lwlocknames.c",
     ],
     cmd = """\
-        $(location generate-lwlocknames.pl) $(location lwlocknames.txt)
+        perl $(location generate-lwlocknames.pl) $(location lwlocknames.txt)
         mv lwlocknames.c $(location lwlocknames.c)
         mv lwlocknames.h $(location storage/lwlocknames.h)
     """,

@@ -51,6 +51,7 @@ cc_library(
     ],
 )
 
+# buildifier: disable=no-hdrs-no-alwayslink
 cc_library(
     name = "pg_evaluators_implementations",
     srcs = [
@@ -79,6 +80,7 @@ cc_library(
         "//third_party/spanner_pg/src/backend:backend_with_shims",
         "//third_party/spanner_pg/src/backend/catalog:generated_catalog_headers",
         "//third_party/spanner_pg/src/backend/utils:fmgr_sources_header",
+        "//third_party/spanner_pg/src/spangres:memory",
         "//third_party/spanner_pg/util:datetime_conversion",
         "//third_party/spanner_pg/util:integral_helpers",
         "@com_google_absl//absl/status",

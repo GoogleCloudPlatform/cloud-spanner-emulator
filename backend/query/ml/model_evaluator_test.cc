@@ -16,12 +16,19 @@
 
 #include "backend/query/ml/model_evaluator.h"
 
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>  // NOLINT
+#include <utility>
+#include <vector>
 
 #include "googlesql/public/json_value.h"
+#include "googlesql/public/numeric_value.h"
 #include "googlesql/public/type.h"
+#include "googlesql/public/types/struct_type.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/value.h"
 #include "gmock/gmock.h"
@@ -30,6 +37,8 @@
 #include "absl/flags/flag.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include "backend/common/case.h"
 #include "backend/query/queryable_model.h"
 #include "backend/query/remote_udf/remote_udf_evaluator.h"
@@ -37,8 +46,10 @@
 #include "backend/schema/catalog/schema.h"
 #include "tests/common/schema_constructor.h"
 #include "httplib.h"
+#include "googlesql/base/status_macros.h"
 
 using ::testing::HasSubstr;
+using ::googlesql_base::testing::IsOkAndHolds;
 using ::googlesql_base::testing::StatusIs;
 
 namespace google::spanner::emulator::backend {
@@ -251,6 +262,277 @@ TEST_F(ModelEvaluatorTest, PgPredictRemote) {
   GOOGLESQL_ASSERT_OK(request_body);
   EXPECT_EQ(request_body->GetConstRef().ToString(),
             expected_request_body.GetConstRef().ToString());
+}
+
+constexpr int kDefaultDimension = 2;
+
+absl::StatusOr<std::unique_ptr<const Schema>> CreateEmbedModelSchema(
+    googlesql::TypeFactory* type_factory) {
+  return test::CreateSchemaFromDDL(
+      {
+          R"(CREATE MODEL embed_a INPUT (x STRING(MAX)) OUTPUT (y STRING(MAX))
+             REMOTE OPTIONS (endpoint = 'endpoint_a'))",
+          R"(CREATE MODEL embed_b INPUT (x STRING(MAX)) OUTPUT (y STRING(MAX))
+             REMOTE OPTIONS (endpoint = 'endpoint_b'))",
+          R"(CREATE MODEL embed_failover INPUT (x STRING(MAX))
+             OUTPUT (y STRING(MAX))
+             REMOTE OPTIONS (endpoints = ['endpoint_a', 'endpoint_b']))",
+      },
+      type_factory);
+}
+
+class ModelEvaluatorEmbedTest : public testing::Test {
+ protected:
+  using Fields = std::vector<std::pair<std::string, googlesql::Value>>;
+
+  void SetUp() override {
+    // Use the local fake regardless of what earlier tests set.
+    absl::SetFlag(&FLAGS_remote_functions_host_port, "");
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema_, CreateEmbedModelSchema(&type_factory_));
+  }
+
+  // Calls ModelEvaluator::Embed on the schema model named model_name.
+  absl::StatusOr<googlesql::Value> Embed(
+      absl::string_view model_name, absl::string_view content,
+      const googlesql::Value& model_params = googlesql::Value()) {
+    const backend::Model* model = schema_->FindModel(std::string(model_name));
+    if (model == nullptr) {
+      return absl::NotFoundError(absl::StrCat("Model not found: ", model_name));
+    }
+    QueryableModel queryable_model(model);
+    return ModelEvaluator::Embed(&queryable_model, content, model_params);
+  }
+
+  // Builds a STRUCT value with the given fields, in order.
+  absl::StatusOr<googlesql::Value> MakeModelParams(const Fields& fields) {
+    std::vector<googlesql::StructType::StructField> struct_fields;
+    std::vector<googlesql::Value> values;
+    for (const auto& [name, value] : fields) {
+      struct_fields.emplace_back(name, value.type());
+      values.push_back(value);
+    }
+    const googlesql::StructType* type = nullptr;
+    GOOGLESQL_RETURN_IF_ERROR(type_factory_.MakeStructType(struct_fields, &type));
+    return googlesql::Value::MakeStruct(type, std::move(values));
+  }
+
+  // Embeds content with "embed_a" and a model_params STRUCT built from fields.
+  absl::StatusOr<googlesql::Value> EmbedWith(
+      const Fields& fields, absl::string_view content = "hello") {
+    GOOGLESQL_ASSIGN_OR_RETURN(googlesql::Value model_params, MakeModelParams(fields));
+    return Embed("embed_a", content, model_params);
+  }
+
+  // Embeds content with output_dimensionality = dimension.
+  absl::StatusOr<googlesql::Value> EmbedWithDimension(
+      const googlesql::Value& dimension, absl::string_view content = "hello") {
+    return EmbedWith({{"output_dimensionality", dimension}}, content);
+  }
+
+  // Returns the embedding length for output_dimensionality = dimension.
+  absl::StatusOr<int> LengthWithDimension(const googlesql::Value& dimension) {
+    GOOGLESQL_ASSIGN_OR_RETURN(googlesql::Value embedding, EmbedWithDimension(dimension));
+    return embedding.num_elements();
+  }
+
+  googlesql::TypeFactory type_factory_;
+  std::unique_ptr<const Schema> schema_;
+};
+
+TEST_F(ModelEvaluatorEmbedTest, DefaultDimension) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value embedding, Embed("embed_a", "hello"));
+  EXPECT_TRUE(embedding.type()->Equals(googlesql::types::FloatArrayType()));
+  EXPECT_EQ(embedding.num_elements(), kDefaultDimension);
+}
+
+TEST_F(ModelEvaluatorEmbedTest, NullModelParams) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value model_params,
+      MakeModelParams({{"output_dimensionality", googlesql::Value::Int64(4)}}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value embedding,
+      Embed("embed_a", "hello", googlesql::Value::Null(model_params.type())));
+  EXPECT_EQ(embedding.num_elements(), kDefaultDimension);
+}
+
+TEST_F(ModelEvaluatorEmbedTest, Deterministic) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value first, Embed("embed_a", "hello"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value second, Embed("embed_a", "hello"));
+  EXPECT_EQ(first, second);
+}
+
+TEST_F(ModelEvaluatorEmbedTest, DifferentContent) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value hello, Embed("embed_a", "hello"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value world, Embed("embed_a", "world"));
+  EXPECT_NE(hello, world);
+}
+
+// The fake depends only on the content, as in Spanner's test fake.
+TEST_F(ModelEvaluatorEmbedTest, IndependentOfModel) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value a, Embed("embed_a", "hello"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value b, Embed("embed_b", "hello"));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value failover,
+                       Embed("embed_failover", "hello"));
+  EXPECT_EQ(a, b);
+  EXPECT_EQ(a, failover);
+}
+
+TEST_F(ModelEvaluatorEmbedTest, EmptyContent) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value first, Embed("embed_a", ""));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value second, Embed("embed_a", ""));
+  EXPECT_EQ(first.num_elements(), kDefaultDimension);
+  EXPECT_EQ(first, second);
+}
+
+// Values are integers in [1, 100], and each value is one more than the
+// previous one, wrapping from 100 to 1.
+TEST_F(ModelEvaluatorEmbedTest, ConsecutiveValuesInRange) {
+  for (absl::string_view content : {"", "hello", "world", "a longer text"}) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        googlesql::Value embedding,
+        EmbedWithDimension(googlesql::Value::Int64(250), content));
+    ASSERT_EQ(embedding.num_elements(), 250);
+    for (int i = 0; i < embedding.num_elements(); ++i) {
+      const float v = embedding.element(i).float_value();
+      EXPECT_GE(v, 1.0f) << content << " " << i;
+      EXPECT_LE(v, 100.0f) << content << " " << i;
+      EXPECT_EQ(v, std::trunc(v)) << content << " " << i;
+      if (i > 0) {
+        const float previous = embedding.element(i - 1).float_value();
+        EXPECT_EQ(v, previous == 100.0f ? 1.0f : previous + 1.0f)
+            << content << " " << i;
+      }
+    }
+  }
+}
+
+TEST_F(ModelEvaluatorEmbedTest, PrefixProperty) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value prefix,
+                       EmbedWithDimension(googlesql::Value::Int64(4)));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value full,
+                       EmbedWithDimension(googlesql::Value::Int64(8)));
+  ASSERT_EQ(prefix.num_elements(), 4);
+  ASSERT_EQ(full.num_elements(), 8);
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(prefix.element(i), full.element(i));
+  }
+}
+
+TEST_F(ModelEvaluatorEmbedTest, DimensionAccepted) {
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::Int64(1)), IsOkAndHolds(1));
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::Int64(128)),
+              IsOkAndHolds(128));
+  // There is no upper bound; the model endpoint decides what it supports.
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::Int64(4096)),
+              IsOkAndHolds(4096));
+}
+
+TEST_F(ModelEvaluatorEmbedTest, DimensionConverted) {
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::String("16")),
+              IsOkAndHolds(16));
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::String(" 16 ")),
+              IsOkAndHolds(16));
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::Float(4.0f)),
+              IsOkAndHolds(4));
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::Double(8.0)),
+              IsOkAndHolds(8));
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::Numeric(
+                  googlesql::NumericValue(int64_t{5}))),
+              IsOkAndHolds(5));
+}
+
+// Non-positive values select the default, as in Spanner's test fake.
+TEST_F(ModelEvaluatorEmbedTest, NonPositiveDimensionUsesDefault) {
+  for (const googlesql::Value& dimension : {
+           googlesql::Value::Int64(0),
+           googlesql::Value::Int64(-1),
+           googlesql::Value::Int64(std::numeric_limits<int32_t>::min()),
+           googlesql::Value::Double(0.0),
+           googlesql::Value::Double(-3.0),
+           googlesql::Value::String("0"),
+           googlesql::Value::String("-5"),
+       }) {
+    EXPECT_THAT(LengthWithDimension(dimension), IsOkAndHolds(kDefaultDimension))
+        << dimension.DebugString();
+  }
+}
+
+// A NULL of any type means unset, as in production.
+TEST_F(ModelEvaluatorEmbedTest, DimensionNullField) {
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::NullInt64()),
+              IsOkAndHolds(kDefaultDimension));
+  EXPECT_THAT(LengthWithDimension(googlesql::Value::NullString()),
+              IsOkAndHolds(kDefaultDimension));
+}
+
+TEST_F(ModelEvaluatorEmbedTest, EmptyModelParams) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value embedding, EmbedWith({}));
+  EXPECT_EQ(embedding.num_elements(), kDefaultDimension);
+}
+
+// Unknown fields are ignored, as in production.
+TEST_F(ModelEvaluatorEmbedTest, UnknownFieldIgnored) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value embedding,
+      EmbedWith({{"unknown_parameter", googlesql::Value::Int64(4)}}));
+  EXPECT_EQ(embedding.num_elements(), kDefaultDimension);
+}
+
+TEST_F(ModelEvaluatorEmbedTest, DimensionNotAnInteger) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value array,
+      googlesql::Value::MakeArray(googlesql::types::Int64ArrayType(),
+                                  {googlesql::Value::Int64(1)}));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value nested,
+                       MakeModelParams({{"x", googlesql::Value::Int64(1)}}));
+  for (const googlesql::Value& dimension : {
+           googlesql::Value::String("abc"),
+           googlesql::Value::String("2.5"),
+           googlesql::Value::String(""),
+           googlesql::Value::String("2147483648"),
+           googlesql::Value::Int64(
+               int64_t{std::numeric_limits<int32_t>::max()} + 1),
+           googlesql::Value::Double(2.5),
+           googlesql::Value::Double(2147483648.0),
+           googlesql::Value::Double(std::numeric_limits<double>::infinity()),
+           googlesql::Value::Double(std::numeric_limits<double>::quiet_NaN()),
+           googlesql::Value::Numeric(
+               googlesql::NumericValue::FromScaledValue(2500000000)),  // 2.5
+           googlesql::Value::Bool(true),
+           googlesql::Value::Bytes("1"),
+           array,
+           nested,
+       }) {
+    EXPECT_THAT(LengthWithDimension(dimension),
+                StatusIs(absl::StatusCode::kInvalidArgument,
+                         "Field 'output_dimensionality' must be an integer"))
+        << dimension.DebugString();
+  }
+}
+
+// Unknown fields are ignored even if their value is not an integer.
+TEST_F(ModelEvaluatorEmbedTest, UnknownNonIntegerFieldIgnored) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value embedding,
+      EmbedWith({{"other", googlesql::Value::Bool(true)},
+                 {"output_dimensionality", googlesql::Value::Int64(3)}}));
+  EXPECT_EQ(embedding.num_elements(), 3);
+}
+
+// If the field is repeated, the first occurrence wins, as in production.
+TEST_F(ModelEvaluatorEmbedTest, DuplicateFieldFirstWins) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value embedding,
+      EmbedWith({{"output_dimensionality", googlesql::Value::Int64(3)},
+                 {"output_dimensionality", googlesql::Value::Int64(5)}}));
+  EXPECT_EQ(embedding.num_elements(), 3);
+}
+
+TEST_F(ModelEvaluatorEmbedTest, FieldNameCaseSensitive) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value embedding,
+      EmbedWith({{"Output_Dimensionality", googlesql::Value::Int64(4)}}));
+  EXPECT_EQ(embedding.num_elements(), kDefaultDimension);
 }
 
 }  // namespace

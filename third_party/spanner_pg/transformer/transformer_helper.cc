@@ -72,11 +72,26 @@ SelectListTransformState::resolved_column_list() const {
 
 void TransformerInfo::AddGroupByComputedColumnIfNeeded(
     const googlesql::ResolvedColumn& column,
-    std::unique_ptr<const googlesql::ResolvedExpr> expr) {
+    std::unique_ptr<const googlesql::ResolvedExpr> expr,
+    const googlesql::ResolvedExpr* pre_group_by_expr) {
   group_by_info_.has_group_by = true;
   auto new_column =
       googlesql::MakeResolvedComputedColumn(column, std::move(expr));
+  if (pre_group_by_expr != nullptr) {
+    group_by_info_.group_by_column_pre_group_by_expr_map[new_column.get()] =
+        pre_group_by_expr;
+  }
   group_by_info_.group_by_columns_to_compute.push_back(std::move(new_column));
+}
+
+const googlesql::ResolvedExpr* TransformerInfo::GetGroupByColumnPreGroupByExpr(
+    const googlesql::ResolvedComputedColumn* group_by_column) const {
+  const googlesql::ResolvedExpr* const* pre_group_by_expr = googlesql_base::FindOrNull(
+      group_by_info_.group_by_column_pre_group_by_expr_map, group_by_column);
+  if (pre_group_by_expr != nullptr) {
+    return *pre_group_by_expr;
+  }
+  return group_by_column->expr();
 }
 
 }  // namespace postgres_translator

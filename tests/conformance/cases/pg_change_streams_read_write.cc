@@ -14,6 +14,7 @@
 // limitations under the License.
 //
 
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -534,6 +535,55 @@ TEST_F(PGChangeStreamTest, DiffDataTypesInKey) {
       1);
   EXPECT_EQ(data_change_records[0].transaction_tag.string_value(), "");
   ASSERT_FALSE(data_change_records[0].is_system_transaction.bool_value());
+}
+
+TEST_F(PGChangeStreamTest, NonFiniteFloats) {
+  const float kFloatInf = std::numeric_limits<float>::infinity();
+  const float kFloatNegInf = -std::numeric_limits<float>::infinity();
+  const float kFloatNaN = std::numeric_limits<float>::quiet_NaN();
+  const double kDoubleInf = std::numeric_limits<double>::infinity();
+  const double kDoubleNegInf = -std::numeric_limits<double>::infinity();
+  const double kDoubleNaN = std::numeric_limits<double>::quiet_NaN();
+
+  auto mutation_builder = InsertMutationBuilder(
+      "scalar_types_table", {"int_val", "double_val", "float_val"});
+  mutation_builder.AddRow(ValueRow{10, kDoubleInf, kFloatNegInf});
+  mutation_builder.AddRow(ValueRow{11, kDoubleNegInf, kFloatInf});
+  mutation_builder.AddRow(ValueRow{12, kDoubleNaN, kFloatNaN});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto commit_result, Commit({mutation_builder.Build()}));
+  absl::Time commit_ts = GetCommitTimestampOrDie(commit_result);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto data_change_records,
+                       GetDataRecordsFromStartToNow(commit_ts));
+  ASSERT_EQ(data_change_records.size(), 1);
+  const std::string expected_mods =
+      R"json([
+      {"keys":{"int_val":"10"},
+       "old_values":{},
+       "new_values":{
+         "bool_val":null,"bytes_val":null,"date_val":null,
+         "double_val":"Infinity","float_val":"-Infinity",
+         "jsonb_arr":null,"jsonb_val":null,"numeric_arr":null,
+         "numeric_val":null,"string_val":null,"timestamp_val":null
+       }},
+      {"keys":{"int_val":"11"},
+       "old_values":{},
+       "new_values":{
+         "bool_val":null,"bytes_val":null,"date_val":null,
+         "double_val":"-Infinity","float_val":"Infinity",
+         "jsonb_arr":null,"jsonb_val":null,"numeric_arr":null,
+         "numeric_val":null,"string_val":null,"timestamp_val":null
+       }},
+      {"keys":{"int_val":"12"},
+       "old_values":{},
+       "new_values":{
+         "bool_val":null,"bytes_val":null,"date_val":null,
+         "double_val":"NaN","float_val":"NaN",
+         "jsonb_arr":null,"jsonb_val":null,"numeric_arr":null,
+         "numeric_val":null,"string_val":null,"timestamp_val":null
+       }}
+      ])json";
+  EXPECT_THAT(data_change_records[0].mods, JsonContentEquals(expected_mods));
 }
 
 }  // namespace

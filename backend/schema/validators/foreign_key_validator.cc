@@ -146,6 +146,25 @@ absl::Status ForeignKeyValidator::Validate(const ForeignKey* foreign_key,
           referenced_column->Name(), referenced_table_name, foreign_key_name);
     }
   }
+
+  if (foreign_key->on_delete_action() == ForeignKey::Action::kSetNull) {
+    for (const auto* column : foreign_key->referencing_columns_) {
+      for (const auto* pk_col :
+           foreign_key->referencing_table_->primary_key()) {
+        if (pk_col->column()->Name() == column->Name()) {
+          return error::ForeignKeyOnDeleteActionUnsupportedOnKeyColumn(
+              "SET NULL");
+        }
+      }
+      if (column->is_generated()) {
+        return error::ForeignKeySetNullActionOnGeneratedColumn("SET NULL");
+      }
+      if (!column->is_nullable()) {
+        return error::ForeignKeySetNullActionOnNotNullColumns(
+            foreign_key->Name(), referencing_table_name);
+      }
+    }
+  }
   return absl::OkStatus();
 }
 

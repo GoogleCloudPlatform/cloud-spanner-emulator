@@ -450,6 +450,7 @@ void referential_action() :
 {
     <NO> <ACTION> #no_action
   | <CASCADE> #cascade
+  | <SET> <NULLL> #set_null
 }
 
 void statement_token_no_paren() :

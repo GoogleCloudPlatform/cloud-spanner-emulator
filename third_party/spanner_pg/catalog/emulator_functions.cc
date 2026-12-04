@@ -51,6 +51,7 @@
 #include "googlesql/public/function_signature.h"
 #include "googlesql/public/functions/arithmetics.h"
 #include "googlesql/public/functions/date_time_util.h"
+#include "googlesql/public/functions/distance.h"
 #include "googlesql/public/functions/generate_array.h"
 #include "googlesql/public/functions/json.h"
 #include "googlesql/public/interval_value.h"
@@ -112,10 +113,10 @@ using spangres::datatypes::CreatePgNumericValueWithPrecisionAndScale;
 using spangres::datatypes::GetPgJsonbNormalizedValue;
 using spangres::datatypes::GetPgNumericNormalizedValue;
 using spangres::datatypes::GetPgOidValue;
-using spangres::datatypes::common::jsonb::IsValidJsonbString;
-using spangres::datatypes::common::jsonb::SerializeJsonbString;
 using spangres::datatypes::common::jsonb::PgJsonbValue;
+using spangres::datatypes::common::jsonb::SerializeJsonbString;
 using spangres::datatypes::common::jsonb::TreeNode;
+using spangres::datatypes::common::jsonb::ValidateJsonbString;
 
 using ::googlesql::FunctionArgumentType;
 using ::googlesql::FunctionArgumentTypeOptions;
@@ -197,6 +198,7 @@ using ::postgres_translator::function_evaluators::PgTimestamptzSubtract;
 using ::postgres_translator::function_evaluators::PgTimestampTzToChar;
 using ::postgres_translator::function_evaluators::PgTimestamptzTrunc;
 using ::postgres_translator::function_evaluators::PgToDate;
+using ::postgres_translator::function_evaluators::QuoteIdent;
 using ::postgres_translator::function_evaluators::RegexpMatch;
 using ::postgres_translator::function_evaluators::RegexpSplitToArray;
 using ::postgres_translator::function_evaluators::Subtract;
@@ -1079,8 +1081,8 @@ absl::StatusOr<googlesql::Value> EvalQuoteIdent(
     return googlesql::Value::NullString();
   }
 
-  return googlesql::Value::String(
-      absl::StrCat("\"", args[0].string_value(), "\""));
+  GOOGLESQL_ASSIGN_OR_RETURN(absl::Cord quoted_ident, QuoteIdent(args[0].string_value()));
+  return googlesql::Value::String(quoted_ident);
 }
 
 std::unique_ptr<googlesql::Function> QuoteIdentFunction(
@@ -1088,7 +1090,7 @@ std::unique_ptr<googlesql::Function> QuoteIdentFunction(
   googlesql::FunctionOptions function_options;
   function_options.set_supports_safe_error_mode(false);
   function_options.set_arguments_are_coercible(false);
-  function_options.set_evaluator(googlesql::FunctionEvaluator(EvalQuoteIdent));
+  function_options.set_evaluator(PGFunctionEvaluator(EvalQuoteIdent));
   return std::make_unique<googlesql::Function>(
       kPGQuoteIdentFunctionName, catalog_name, googlesql::Function::SCALAR,
       std::vector<googlesql::FunctionSignature>{googlesql::FunctionSignature{
@@ -1354,12 +1356,18 @@ std::unique_ptr<googlesql::Function> ArrayAllFunction(
     const std::string& function_name) {
   constexpr absl::string_view kArrayAllTemplateSql = R"sql(
         CASE
+          WHEN array_to_search IS NULL THEN NULL
           WHEN PG.ARRAY_LENGTH(array_to_search, 1) IS NULL THEN TRUE
-          WHEN array_to_search IS NULL OR search_value is NULL THEN NULL
-          WHEN
-            (SELECT LOGICAL_or(element IS NULL) FROM UNNEST(array_to_search) as element) THEN NULL
-        ELSE
-          (SELECT LOGICAL_AND(search_value %s element) FROM UNNEST(array_to_search) AS element)
+          WHEN search_value IS NULL THEN NULL
+          ELSE (
+            SELECT
+              CASE
+                WHEN NOT LOGICAL_AND(search_value %s element) THEN FALSE
+                WHEN LOGICAL_OR(element IS NULL) THEN NULL
+                ELSE TRUE
+              END
+            FROM UNNEST(array_to_search) AS element
+          )
         END
       )sql";
 
@@ -1772,14 +1780,15 @@ absl::StatusOr<std::string> GetStringRepresentation(
       }
       absl::Cord ret_cord;
       ret_cord.Append("[");
-      ret_cord.Append(GetStringRepresentation(
-                          EvalToJsonbFromValue(value.element(0)).value())
-                          .value());
-      for (int i = 1; i < value.num_elements(); ++i) {
-        ret_cord.Append(", ");
-        ret_cord.Append(GetStringRepresentation(
-                            EvalToJsonbFromValue(value.element(i)).value())
-                            .value());
+      for (int i = 0; i < value.num_elements(); ++i) {
+        if (i > 0) {
+          ret_cord.Append(", ");
+        }
+        GOOGLESQL_ASSIGN_OR_RETURN(googlesql::Value elem_jsonb,
+                         EvalToJsonbFromValue(value.element(i)));
+        GOOGLESQL_ASSIGN_OR_RETURN(std::string elem_str,
+                         GetStringRepresentation(elem_jsonb));
+        ret_cord.Append(elem_str);
       }
       ret_cord.Append("]");
       return std::string(ret_cord);
@@ -1842,13 +1851,8 @@ absl::StatusOr<googlesql::Value> EvalToJsonbFromFloatingPoint(
 // Returns a normalized PG.JSONB value from the string input.
 absl::StatusOr<googlesql::Value> EvalToJsonbFromString(
     const googlesql::Value arg) {
-  if (IsValidJsonbString(arg.string_value())) {
-    return CreatePgJsonbValue(
-        SerializeJsonbString(GetStringRepresentation(arg).value()));
-  }
-  return absl::InvalidArgumentError(
-      "unsupported Unicode escape sequence DETAIL: \\u0000 cannot "
-      "be converted to text.");
+  GOOGLESQL_RETURN_IF_ERROR(ValidateJsonbString(arg.string_value()));
+  return CreatePgJsonbValue(SerializeJsonbString(arg.string_value()));
 }
 
 // Returns a normalized PG.JSONB value from the bytes input.
@@ -1875,7 +1879,8 @@ absl::StatusOr<googlesql::Value> EvalToJsonbFromTimestamp(
 // Returns a normalized PG.JSONB value from the array input.
 absl::StatusOr<googlesql::Value> EvalToJsonbFromArray(
     const googlesql::Value arg) {
-  return CreatePgJsonbValue(GetStringRepresentation(arg).value());
+  GOOGLESQL_ASSIGN_OR_RETURN(std::string str_rep, GetStringRepresentation(arg));
+  return CreatePgJsonbValue(str_rep);
 }
 
 // Returns a normalized PG.JSONB value from the PG.JSONB input.
@@ -2698,7 +2703,7 @@ absl::StatusOr<googlesql::Value> EvalSpanJsonbSet(
   bool is_new_node = false;
   PgJsonbValue out = input;
 
-  auto strtoint = [](absl::string_view s, int64_t* index) -> bool {
+  auto strtoint = [](absl::string_view s, int32_t* index) -> bool {
     return absl::StripTrailingAsciiWhitespace(s) == s &&
            absl::SimpleAtoi(s, index);
   };
@@ -2710,7 +2715,7 @@ absl::StatusOr<googlesql::Value> EvalSpanJsonbSet(
       bool created_new_array = false;
 
       if (is_new_node) {
-        if (int64_t unused; strtoint(key, &unused)) {
+        if (int32_t unused; strtoint(key, &unused)) {
           node.SetValue(PgJsonbValue::CreateEmptyArray(&tree_nodes));
           created_new_array = true;
         } else {
@@ -2726,7 +2731,7 @@ absl::StatusOr<googlesql::Value> EvalSpanJsonbSet(
         }
         node = node.GetMemberIfExists(key).value();
       } else if (node.IsArray()) {
-        int64_t index;
+        int32_t index;
         if (!strtoint(key, &index)) {
           return absl::InvalidArgumentError(absl::StrFormat(
               "path element at position %d is not an integer: \"%s\"", j + 1,
@@ -3390,7 +3395,9 @@ LeastGreatestFunctions(const std::string& catalog_name) {
       [](const googlesql::Type* type) -> bool {
     return (type->IsInt64() || type->IsBool() || type->IsBytes() ||
             type->IsString() || type->IsDate() || type->IsTimestamp() ||
-            type->IsInterval());
+            type->IsInterval() ||
+            type->Equals(
+                postgres_translator::spangres::datatypes::GetPgJsonbType()));
   };
 
   googlesql::FunctionEvaluatorFactory least_evaluator_factory(
@@ -5002,6 +5009,93 @@ std::unique_ptr<googlesql::Function> GenerateArrayFunction(
       function_options);
 }
 
+// Returns NULL if any argument is NULL (including options, matching
+// NullGuarantee::kIfAnyArgIsNull in function_registry.cc). Note that
+// non-null options are validated upstream by ANNFunctionsRewriter.
+absl::StatusOr<googlesql::Value> EvalApproxCosineDistance(
+    absl::Span<const googlesql::Value> args) {
+  GOOGLESQL_RET_CHECK(args.size() == 2 || args.size() == 3);
+  if (args[0].is_null() || args[1].is_null() ||
+      (args.size() == 3 && args[2].is_null())) {
+    return googlesql::Value::NullDouble();
+  }
+  return googlesql::functions::CosineDistanceDense(args[0], args[1]);
+}
+
+absl::StatusOr<googlesql::Value> EvalApproxDotProduct(
+    absl::Span<const googlesql::Value> args) {
+  GOOGLESQL_RET_CHECK(args.size() == 2 || args.size() == 3);
+  if (args[0].is_null() || args[1].is_null() ||
+      (args.size() == 3 && args[2].is_null())) {
+    return googlesql::Value::NullDouble();
+  }
+  return googlesql::functions::DotProduct(args[0], args[1]);
+}
+
+absl::StatusOr<googlesql::Value> EvalApproxEuclideanDistance(
+    absl::Span<const googlesql::Value> args) {
+  GOOGLESQL_RET_CHECK(args.size() == 2 || args.size() == 3);
+  if (args[0].is_null() || args[1].is_null() ||
+      (args.size() == 3 && args[2].is_null())) {
+    return googlesql::Value::NullDouble();
+  }
+  return googlesql::functions::EuclideanDistanceDense(args[0], args[1]);
+}
+
+std::unique_ptr<googlesql::Function> PGApproxDistanceFunction(
+    absl::string_view name, absl::string_view catalog_name,
+    googlesql::FunctionEvaluator evaluator) {
+  googlesql::FunctionOptions function_options;
+  // Must match function_registry.cc (SupportsSafeErrorMode(true) and
+  // ArgsCoercible(true)), as required by
+  // EmulatorFunctionRegistryTest.AllEmulatorFunctionRegistrationsHaveCorrectFunctionOptions.
+  function_options.set_supports_safe_error_mode(true);
+  function_options.set_arguments_are_coercible(true);
+  function_options.set_evaluator(evaluator);
+
+  googlesql::FunctionArgumentTypeOptions vec1_options;
+  vec1_options.set_cardinality(googlesql::FunctionEnums::REQUIRED);
+  vec1_options.set_argument_name("vector1",
+                                 googlesql::FunctionEnums::POSITIONAL_ONLY);
+
+  googlesql::FunctionArgumentTypeOptions vec2_options;
+  vec2_options.set_cardinality(googlesql::FunctionEnums::REQUIRED);
+  vec2_options.set_argument_name("vector2",
+                                 googlesql::FunctionEnums::POSITIONAL_ONLY);
+
+  googlesql::FunctionArgumentTypeOptions jsonb_options;
+  jsonb_options.set_cardinality(googlesql::FunctionEnums::OPTIONAL);
+  jsonb_options.set_argument_name("options",
+                                  googlesql::FunctionEnums::NAMED_ONLY);
+  jsonb_options.set_default(googlesql::Value::Null(
+      postgres_translator::spangres::datatypes::GetPgJsonbType()));
+
+  return std::make_unique<googlesql::Function>(
+      name, catalog_name, googlesql::Function::SCALAR,
+      std::vector<googlesql::FunctionSignature>{
+          googlesql::FunctionSignature{
+              googlesql::FunctionArgumentType{googlesql::types::DoubleType()},
+              {googlesql::FunctionArgumentType{
+                   googlesql::types::FloatArrayType(), vec1_options},
+               googlesql::FunctionArgumentType{
+                   googlesql::types::FloatArrayType(), vec2_options},
+               googlesql::FunctionArgumentType{
+                   postgres_translator::spangres::datatypes::GetPgJsonbType(),
+                   jsonb_options}},
+              nullptr},
+          googlesql::FunctionSignature{
+              googlesql::FunctionArgumentType{googlesql::types::DoubleType()},
+              {googlesql::FunctionArgumentType{
+                   googlesql::types::DoubleArrayType(), vec1_options},
+               googlesql::FunctionArgumentType{
+                   googlesql::types::DoubleArrayType(), vec2_options},
+               googlesql::FunctionArgumentType{
+                   postgres_translator::spangres::datatypes::GetPgJsonbType(),
+                   jsonb_options}},
+              nullptr}},
+      function_options);
+}
+
 SpannerPGFunctions GetSpannerPGFunctions(const std::string& catalog_name) {
   SpannerPGFunctions functions;
 
@@ -5257,6 +5351,15 @@ SpannerPGFunctions GetSpannerPGFunctions(const std::string& catalog_name) {
   functions.push_back(std::move(timestamptz_subtract_timestamptz_func));
   auto interval_extract_func = IntervalExtract(catalog_name);
   functions.push_back(std::move(interval_extract_func));
+  functions.push_back(PGApproxDistanceFunction(
+      kPGApproxCosineDistanceFunctionName, catalog_name,
+      googlesql::FunctionEvaluator(EvalApproxCosineDistance)));
+  functions.push_back(PGApproxDistanceFunction(
+      kPGApproxDotProductFunctionName, catalog_name,
+      googlesql::FunctionEvaluator(EvalApproxDotProduct)));
+  functions.push_back(PGApproxDistanceFunction(
+      kPGApproxEuclideanDistanceFunctionName, catalog_name,
+      googlesql::FunctionEvaluator(EvalApproxEuclideanDistance)));
   return functions;
 }
 

@@ -43,6 +43,8 @@ cc_library(
     ],
     deps = [
         "//third_party/spanner_pg/function_evaluators:pg_evaluators_implementations",  # buildcleaner: keep
+        "//third_party/spanner_pg/interface:memory_reservation_manager",
+        "//third_party/spanner_pg/shims:fake_bounded_memory_reservation_manager",
         "//third_party/spanner_pg/shims:memory_context_pg_arena",
         "//third_party/spanner_pg/shims:stub_memory_reservation_manager",
         "@com_google_absl//absl/functional:any_invocable",
@@ -68,6 +70,7 @@ cc_test(
         "//third_party/spanner_pg/interface:pg_evaluators",
         "//third_party/spanner_pg/postgres_includes",
         "//third_party/spanner_pg/shims:timezone_helper",
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/time",
         "@com_google_googlesql//googlesql/base/testing:status_matchers",
         "@com_google_googletest//:gtest",
@@ -167,6 +170,9 @@ cc_test(
     deps = [
         ":test_base",
         "//third_party/spanner_pg/interface:pg_evaluators",
+        "//third_party/spanner_pg/shims:memory_context_pg_arena",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_googlesql//googlesql/base/testing:status_matchers",
         "@com_google_googletest//:gtest",
     ],
@@ -185,6 +191,7 @@ cc_test(
         "//third_party/spanner_pg/shims:stub_memory_reservation_manager",
         "@com_google_absl//absl/log:check",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
         "@com_google_googlesql//googlesql/base/testing:status_matchers",
         "@com_google_googletest//:gtest",
     ],

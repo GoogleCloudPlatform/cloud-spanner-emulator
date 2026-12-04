@@ -85,11 +85,6 @@ class ChangeStream::Builder {
     return *this;
   }
 
-  Builder& set_options(::google::protobuf::RepeatedPtrField<ddl::SetOption> options) {
-    instance_->options_ = options;
-    return *this;
-  }
-
   Builder& set_retention_period(std::optional<std::string> retention_period) {
     instance_->retention_period_ = retention_period;
     return *this;
@@ -161,12 +156,6 @@ class ChangeStream::Editor {
     return *this;
   }
 
-  Editor& set_options(
-      const ::google::protobuf::RepeatedPtrField<ddl::SetOption> options) {
-    instance_->options_ = options;
-    return *this;
-  }
-
   Editor& set_retention_period(std::optional<std::string> retention_period) {
     instance_->retention_period_ = retention_period;
     return *this;
@@ -198,24 +187,44 @@ class ChangeStream::Editor {
     return *this;
   }
 
-  Editor& set_boolean_option(absl::string_view option_name, bool value) {
-    std::optional<bool> value_opt = value;
+  Editor& set_boolean_option(absl::string_view option_name,
+                             std::optional<bool> value) {
     if (option_name == ddl::kChangeStreamExcludeInsertOptionName) {
-      instance_->exclude_insert_ = value_opt;
+      instance_->exclude_insert_ = value;
     } else if (option_name == ddl::kChangeStreamExcludeUpdateOptionName) {
-      instance_->exclude_update_ = value_opt;
+      instance_->exclude_update_ = value;
     } else if (option_name == ddl::kChangeStreamExcludeDeleteOptionName) {
-      instance_->exclude_delete_ = value_opt;
+      instance_->exclude_delete_ = value;
     } else if (option_name == ddl::kChangeStreamExcludeTtlDeletesOptionName) {
-      instance_->exclude_ttl_deletes_ = value_opt;
+      instance_->exclude_ttl_deletes_ = value;
     } else if (option_name == ddl::kChangeStreamAllowTxnExclusionOptionName) {
-      instance_->allow_txn_exclusion_ = value_opt;
+      instance_->allow_txn_exclusion_ = value;
     }
     return *this;
   }
 
   Editor& clear_for_clause() {
     instance_->for_clause_.reset();
+    return *this;
+  }
+
+  Editor& rename_tracked_table(const std::string& old_table_name,
+                               const std::string& new_table_name) {
+    if (instance_->for_clause_.has_value() &&
+        instance_->for_clause_->has_tracked_tables()) {
+      for (ddl::ChangeStreamForClause::TrackedTables::Entry& entry :
+           *instance_->for_clause_->mutable_tracked_tables()
+                ->mutable_table_entry()) {
+        if (entry.table_name() == old_table_name) {
+          entry.set_table_name(new_table_name);
+        }
+      }
+    }
+    auto node = instance_->tracked_tables_columns_.extract(old_table_name);
+    if (!node.empty()) {
+      node.key() = new_table_name;
+      instance_->tracked_tables_columns_.insert(std::move(node));
+    }
     return *this;
   }
 

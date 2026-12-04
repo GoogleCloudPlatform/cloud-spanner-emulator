@@ -161,6 +161,30 @@ class QueueTest : public DatabaseTest,
     return raw_client()->Commit(&context, request, &response);
   }
 
+  // Reads up to `expected_rows` rows from a streaming `RECEIVE_<queue>` query
+  // and closes the stream as soon as they arrive. Unlike `Query(sql)`, which
+  // blocks until the server closes the stream at `max_duration + margin` (up
+  // to 8-10s with a 5s `max_duration`, risking expiration of the 10s initial
+  // message lease before `RENEWLEASE_<queue>` runs), closing the stream once
+  // the expected messages are delivered allows a generous `max_duration` that
+  // absorbs cold catalog/receiver initialization without delaying subsequent
+  // lease renewal.
+  absl::StatusOr<std::vector<ValueRow>> Receive(absl::string_view sql,
+                                                size_t expected_rows) {
+    auto result = client().ExecuteQuery(SqlStatement(std::string(sql)));
+    std::vector<ValueRow> rows;
+    for (const auto& row : result) {
+      if (!row.ok()) {
+        return ToUtilStatus(row.status());
+      }
+      rows.push_back(row.value());
+      if (expected_rows > 0 && rows.size() == expected_rows) {
+        break;
+      }
+    }
+    return rows;
+  }
+
   std::string session_name_;
 };
 
@@ -408,21 +432,25 @@ TEST_P(QueueTest, ReceiveAndRenewLeaseTvfs) {
                 "spanner_new_lease_token, "
                 "spanner_lease_expiration_timestamp "
                 "FROM spanner.renewlease_test_queue(ARRAY['",
-                token_0, "'])")
+                token_0, "', '", token_1, "'])")
           : absl::StrCat(
                 "SELECT SpannerOldLeaseToken, SpannerNewLeaseToken, "
                 "SpannerLeaseExpirationTimestamp "
                 "FROM RENEWLEASE_TestQueue(lease_tokens => ['",
-                token_0, "'])");
+                token_0, "', '", token_1, "'])");
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<ValueRow> renew_rows, Query(renew_sql));
-  ASSERT_EQ(renew_rows.size(), 1);
+  ASSERT_EQ(renew_rows.size(), 2);
   EXPECT_EQ(renew_rows[0].values()[0], Value(token_0));
   ASSERT_TRUE(renew_rows[0].values()[1].get<std::string>().ok());
   std::string new_token = renew_rows[0].values()[1].get<std::string>().value();
   EXPECT_FALSE(new_token.empty());
   EXPECT_NE(new_token, token_0);
   EXPECT_TRUE(renew_rows[0].values()[2].get<cloud::spanner::Timestamp>().ok());
+  EXPECT_EQ(renew_rows[1].values()[0], Value(token_1));
+  ASSERT_TRUE(renew_rows[1].values()[1].get<std::string>().ok());
+  EXPECT_NE(renew_rows[1].values()[1], Value(token_1));
+  EXPECT_TRUE(renew_rows[1].values()[2].get<cloud::spanner::Timestamp>().ok());
 
   // Verify QueueTVFRule rejects combining Queue TVFs with ORDER BY / WHERE.
   EXPECT_THAT(
@@ -432,6 +460,16 @@ TEST_P(QueueTest, ReceiveAndRenewLeaseTvfs) {
                 : "SELECT Id FROM RECEIVE_TestQueue() ORDER BY Id"),
       StatusIs(testing::AnyOf(StatusCode::kInvalidArgument,
                               StatusCode::kUnimplemented)));
+
+  // While messages 1 and 2 have active leases, a subsequent RECEIVE_ call must
+  // not re-deliver them.
+  EXPECT_THAT(
+      Query(GetParam() == DatabaseDialect::POSTGRESQL
+                ? "SELECT id, payload FROM spanner.receive_test_queue(10, 1, "
+                  "'100ms')"
+                : "SELECT Id, Payload FROM RECEIVE_TestQueue(max_batch_size => "
+                  "10, max_duration => '100ms')"),
+      IsOkAndHoldsRows({}));
 
   // Acknowledge messages 1 and 2 via Ack mutation, send message 4, and verify
   // RECEIVE returns only message 4 (and still filters out future message 3).
@@ -464,6 +502,177 @@ TEST_P(QueueTest, ReceiveAndRenewLeaseTvfs) {
       IsOkAndHoldsRows({
           {5, Bytes(std::string("delayed-task")), true},
       }));
+}
+
+TEST_P(QueueTest, RenewLeaseIssuesFreshTokensAndKeepsMessagesLeased) {
+  const bool is_pg = GetParam() == DatabaseDialect::POSTGRESQL;
+  const std::string queue_name = is_pg ? "test_queue" : "TestQueue";
+  // Use a 5s max_duration when expecting messages to be delivered so one-time
+  // cold EngineSystemCatalog initialization, Spangres translation, and receiver
+  // registration do not exhaust the window before messages arrive, and use
+  // 100ms when asserting an empty result while leases are active.
+  const std::string receive_sql =
+      is_pg ? "SELECT id, payload, spanner_lease_token FROM "
+              "spanner.receive_test_queue(10, 1, '5s')"
+            : "SELECT Id, Payload, SpannerLeaseToken FROM RECEIVE_TestQueue("
+              "max_batch_size => 10, max_duration => '5s')";
+  const std::string empty_receive_sql =
+      is_pg ? "SELECT id, payload, spanner_lease_token FROM "
+              "spanner.receive_test_queue(10, 1, '100ms')"
+            : "SELECT Id, Payload, SpannerLeaseToken FROM RECEIVE_TestQueue("
+              "max_batch_size => 10, max_duration => '100ms')";
+
+  GOOGLESQL_ASSERT_OK(Send(queue_name, 1, "task-1"));
+  GOOGLESQL_ASSERT_OK(Send(queue_name, 2, "task-2"));
+
+  // Receiving leases both messages.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<ValueRow> rows,
+                       Receive(receive_sql, /*expected_rows=*/2));
+  ASSERT_EQ(rows.size(), 2);
+  EXPECT_EQ(rows[0].values()[0], Value(int64_t{1}));
+  EXPECT_EQ(rows[1].values()[0], Value(int64_t{2}));
+  ASSERT_TRUE(rows[0].values()[2].get<std::string>().ok());
+  ASSERT_TRUE(rows[1].values()[2].get<std::string>().ok());
+  const std::string token_1 = rows[0].values()[2].get<std::string>().value();
+  const std::string token_2 = rows[1].values()[2].get<std::string>().value();
+
+  // Renewing returns one row per token, each carrying a fresh lease token.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::vector<ValueRow> renew_rows,
+      Query(is_pg ? absl::StrCat("SELECT spanner_old_lease_token, "
+                                 "spanner_new_lease_token FROM "
+                                 "spanner.renewlease_test_queue(ARRAY['",
+                                 token_1, "', '", token_2, "'])")
+                  : absl::StrCat("SELECT SpannerOldLeaseToken, "
+                                 "SpannerNewLeaseToken FROM "
+                                 "RENEWLEASE_TestQueue(lease_tokens => ['",
+                                 token_1, "', '", token_2, "'])")));
+  ASSERT_EQ(renew_rows.size(), 2);
+  EXPECT_EQ(renew_rows[0].values()[0], Value(token_1));
+  EXPECT_EQ(renew_rows[1].values()[0], Value(token_2));
+  ASSERT_TRUE(renew_rows[0].values()[1].get<std::string>().ok());
+  ASSERT_TRUE(renew_rows[1].values()[1].get<std::string>().ok());
+  EXPECT_NE(renew_rows[0].values()[1], Value(token_1));
+  EXPECT_NE(renew_rows[1].values()[1], Value(token_2));
+
+  // While the renewed leases are active, neither message is delivered again.
+  EXPECT_THAT(Query(empty_receive_sql), IsOkAndHoldsRows({}));
+}
+
+TEST_P(QueueTest, AckAndDeleteReleaseLeases) {
+  const bool is_pg = GetParam() == DatabaseDialect::POSTGRESQL;
+  const std::string queue_name = is_pg ? "test_queue" : "TestQueue";
+  const std::string receive_sql =
+      is_pg ? "SELECT id, payload, spanner_lease_token FROM "
+              "spanner.receive_test_queue(10, 1, '5s')"
+            : "SELECT Id, Payload, SpannerLeaseToken FROM RECEIVE_TestQueue("
+              "max_batch_size => 10, max_duration => '5s')";
+
+  GOOGLESQL_ASSERT_OK(Send(queue_name, 1, "task-1"));
+  GOOGLESQL_ASSERT_OK(Send(queue_name, 2, "task-2"));
+
+  // Receiving leases both messages.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<ValueRow> rows,
+                       Receive(receive_sql, /*expected_rows=*/2));
+  ASSERT_EQ(rows.size(), 2);
+  EXPECT_EQ(rows[0].values()[0], Value(int64_t{1}));
+  EXPECT_EQ(rows[1].values()[0], Value(int64_t{2}));
+  ASSERT_TRUE(rows[0].values()[2].get<std::string>().ok());
+  ASSERT_TRUE(rows[1].values()[2].get<std::string>().ok());
+  const std::string token_1 = rows[0].values()[2].get<std::string>().value();
+  const std::string token_2 = rows[1].values()[2].get<std::string>().value();
+
+  // Removing a leased message, with an Ack mutation or with DML, releases its
+  // lease: a new message sent with the same key is delivered immediately.
+  GOOGLESQL_ASSERT_OK(Ack(queue_name, 1));
+  GOOGLESQL_ASSERT_OK(
+      CommitDml({SqlStatement(is_pg ? "DELETE FROM test_queue WHERE id = 2"
+                                    : "DELETE FROM TestQueue WHERE Id = 2")}));
+  GOOGLESQL_ASSERT_OK(Send(queue_name, 1, "task-1-again"));
+  GOOGLESQL_ASSERT_OK(CommitDml(
+      {SqlStatement(is_pg ? "INSERT INTO test_queue (id, payload) VALUES (2, "
+                            "'task-2-again'::bytea)"
+                          : "INSERT INTO TestQueue (Id, Payload) VALUES (2, "
+                            "b'task-2-again')")}));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(rows, Receive(receive_sql, /*expected_rows=*/2));
+  ASSERT_EQ(rows.size(), 2);
+  EXPECT_NE(rows[0].values()[0], rows[1].values()[0]);
+  for (const ValueRow& row : rows) {
+    ASSERT_TRUE(row.values()[0].get<int64_t>().ok());
+    const int64_t id = row.values()[0].get<int64_t>().value();
+    ASSERT_TRUE(id == 1 || id == 2) << "Unexpected message " << id;
+    const std::string payload = id == 1 ? "task-1-again" : "task-2-again";
+    EXPECT_EQ(row.values()[1], Value(Bytes(payload)));
+    EXPECT_NE(row.values()[2], Value(id == 1 ? token_1 : token_2));
+  }
+}
+
+TEST_P(QueueTest, ReceiveTvfRequiresExecuteStreamingSql) {
+  const std::string queue_name =
+      GetParam() == DatabaseDialect::POSTGRESQL ? "test_queue" : "TestQueue";
+  GOOGLESQL_ASSERT_OK(Send(queue_name, 1, "task-1"));
+
+  // RECEIVE_<queue> is only served via ExecuteStreamingSql; the unary
+  // ExecuteSql API must reject it instead of returning a single snapshot.
+  spanner_api::ExecuteSqlRequest request;
+  request.set_session(session_name_);
+  request.set_sql(GetParam() == DatabaseDialect::POSTGRESQL
+                      ? "SELECT id, payload FROM "
+                        "spanner.receive_test_queue(10, 1, '1s')"
+                      : "SELECT Id, Payload FROM RECEIVE_TestQueue("
+                        "max_batch_size => 10, max_duration => '1s')");
+  spanner_api::ResultSet response;
+  grpc::ClientContext context;
+  EXPECT_THAT(
+      raw_client()->ExecuteSql(&context, request, &response),
+      StatusIs(StatusCode::kInvalidArgument,
+               testing::HasSubstr("Queue receive queries must be "
+                                  "executed via ExecuteStreamingSql.")));
+}
+
+TEST_P(QueueTest, DisableSendAndDisableDeliveryOptions) {
+  const bool is_pg = GetParam() == DatabaseDialect::POSTGRESQL;
+  const std::string queue_name = is_pg ? "test_queue" : "TestQueue";
+  const std::string receive_sql =
+      is_pg ? "SELECT id, payload FROM spanner.receive_test_queue(10, 1, '1s')"
+            : "SELECT Id, Payload FROM RECEIVE_TestQueue(max_batch_size => "
+              "10, max_duration => '1s')";
+  const std::string insert_sql =
+      is_pg ? "INSERT INTO test_queue (id, payload) VALUES (2, 'dml'::bytea)"
+            : "INSERT INTO TestQueue (Id, Payload) VALUES (2, b'dml')";
+
+  GOOGLESQL_ASSERT_OK(Send(queue_name, 1, "task-1"));
+
+  // disable_delivery: receive queries are accepted but deliver nothing.
+  GOOGLESQL_ASSERT_OK(UpdateSchema({absl::StrCat(
+      "ALTER QUEUE ", queue_name, " SET OPTIONS (disable_delivery = true)")}));
+  EXPECT_THAT(Query(receive_sql), IsOkAndHoldsRows({}));
+
+  // disable_send: both Send mutations and DML INSERT are rejected.
+  GOOGLESQL_ASSERT_OK(UpdateSchema({absl::StrCat("ALTER QUEUE ", queue_name,
+                                       " SET OPTIONS (disable_send = true)")}));
+  EXPECT_THAT(Send(queue_name, 3, "task-3"),
+              StatusIs(StatusCode::kInvalidArgument,
+                       testing::HasSubstr("has disable_send set")));
+  EXPECT_THAT(CommitDml({SqlStatement(insert_sql)}),
+              StatusIs(StatusCode::kInvalidArgument,
+                       testing::HasSubstr("has disable_send set")));
+  // Ack is unaffected by disable_send.
+  GOOGLESQL_EXPECT_OK(Ack(queue_name, 1));
+
+  // Clearing the options (one via NULL, one via false) restores behavior.
+  GOOGLESQL_ASSERT_OK(UpdateSchema({absl::StrCat(
+      "ALTER QUEUE ", queue_name,
+      " SET OPTIONS (disable_send = NULL, disable_delivery = false)")}));
+  GOOGLESQL_ASSERT_OK(Send(queue_name, 3, "task-3"));
+  GOOGLESQL_ASSERT_OK(CommitDml({SqlStatement(insert_sql)}));
+  // Cloud Spanner delivers in send order (3 before 2) while the emulator scans
+  // the backing table in key order, so only the set of messages is asserted.
+  EXPECT_THAT(Query(receive_sql), IsOkAndHoldsUnorderedRows({
+                                      {2, Bytes(std::string("dml"))},
+                                      {3, Bytes(std::string("task-3"))},
+                                  }));
 }
 
 }  // namespace

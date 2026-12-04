@@ -30,7 +30,15 @@
 
 #include "miscadmin.h"
 #include "nodes/bitmapset.h"
+/* SPANGRES BEGIN */
+#include "nodes/pg_list.h"
+/* SPANGRES END */
 #include "nodes/readfuncs.h"
+/* SPANGRES BEGIN */
+#include "utils/lsyscache.h"
+#include "utils/memutils.h"
+#include "varatt.h"
+/* SPANGRES END */
 
 /*
  * Macros to simplify reading of different kinds of fields.  Use these
@@ -55,112 +63,135 @@
 	READ_LOCALS_NO_FIELDS(nodeTypeName);	\
 	READ_TEMP_LOCALS()
 
+/* SPANGRES BEGIN */
+static inline const char *
+pg_strtok_or_error(int *length)
+{
+	const char *token = pg_strtok(length);
+
+	if (token == NULL)
+		elog(ERROR, "unexpected end of node string");
+	return token;
+}
+
+static inline int
+checked_list_length(const void *node)
+{
+	if (node == NULL)
+		return 0;
+	if (!IsA(node, List) && !IsA(node, IntList) &&
+		!IsA(node, OidList) && !IsA(node, XidList))
+		elog(ERROR, "expected List node, got %d", (int) nodeTag(node));
+	return list_length((const List *) node);
+}
+
 /* Read an integer field (anything written as ":fldname %d") */
 #define READ_INT_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = atoi(token)
 
 /* Read an unsigned integer field (anything written as ":fldname %u") */
 #define READ_UINT_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = atoui(token)
 
 /* Read an unsigned integer field (anything written using UINT64_FORMAT) */
 #define READ_UINT64_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = strtou64(token, NULL, 10)
 
 /* Read a long integer field (anything written as ":fldname %ld") */
 #define READ_LONG_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = atol(token)
 
 /* Read an OID field (don't hard-wire assumption that OID is same as uint) */
 #define READ_OID_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = atooid(token)
 
 /* Read a char field (ie, one ascii character) */
 #define READ_CHAR_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	/* avoid overhead of calling debackslash() for one char */ \
 	local_node->fldname = (length == 0) ? '\0' : (token[0] == '\\' ? token[1] : token[0])
 
 /* Read an enumerated-type field that was written as an integer code */
 #define READ_ENUM_FIELD(fldname, enumtype) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = (enumtype) atoi(token)
 
 /* Read a float field */
 #define READ_FLOAT_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = atof(token)
 
 /* Read a boolean field */
 #define READ_BOOL_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = strtobool(token)
 
 /* Read a character-string field */
 #define READ_STRING_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = nullable_string(token, length)
 
 /* Read a parse location field (and possibly throw away the value) */
 #ifdef WRITE_READ_PARSE_PLAN_TREES
 #define READ_LOCATION_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	local_node->fldname = restore_location_fields ? atoi(token) : -1
 #else
 #define READ_LOCATION_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
-	token = pg_strtok(&length);		/* get field value */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* get field value */ \
 	(void) token;				/* in case not used elsewhere */ \
 	local_node->fldname = atoi(token)
 #endif
 
 /* Read a Node field */
 #define READ_NODE_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
 	(void) token;				/* in case not used elsewhere */ \
 	local_node->fldname = nodeRead(NULL, 0)
 
 /* Read a bitmapset field */
 #define READ_BITMAPSET_FIELD(fldname) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
 	(void) token;				/* in case not used elsewhere */ \
 	local_node->fldname = _readBitmapset()
 
 /* Read an attribute number array */
 #define READ_ATTRNUMBER_ARRAY(fldname, len) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
 	local_node->fldname = readAttrNumberCols(len)
 
 /* Read an oid array */
 #define READ_OID_ARRAY(fldname, len) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
 	local_node->fldname = readOidCols(len)
 
 /* Read an int array */
 #define READ_INT_ARRAY(fldname, len) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
 	local_node->fldname = readIntCols(len)
 
 /* Read a bool array */
 #define READ_BOOL_ARRAY(fldname, len) \
-	token = pg_strtok(&length);		/* skip :fldname */ \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
 	local_node->fldname = readBoolCols(len)
+/* SPANGRES END */
 
 /* Routine exit */
 #define READ_DONE() \
@@ -248,6 +279,10 @@ readBitmapset(void)
 
 #include "readfuncs.funcs.c"
 
+/* SPANGRES BEGIN */
+static Datum readDatumInternal(bool typbyval, Size *out_length);
+/* SPANGRES END */
+
 /*
  * _readConst
  */
@@ -264,11 +299,58 @@ _readConst(void)
 	READ_BOOL_FIELD(constisnull);
 	READ_LOCATION_FIELD(location);
 
-	token = pg_strtok(&length); /* skip :constvalue */
+	/* SPANGRES BEGIN */
+	token = pg_strtok_or_error(&length); /* skip :constvalue */
 	if (local_node->constisnull)
-		token = pg_strtok(&length); /* skip "<>" */
+		token = pg_strtok_or_error(&length); /* skip "<>" */
+	/* SPANGRES END */
 	else
-		local_node->constvalue = readDatum(local_node->constbyval);
+	/* SPANGRES BEGIN */
+	{
+		int16		typlen;
+		bool		typbyval;
+		char		typalign;
+		Size		datum_length = 0;
+
+		get_typlenbyvalalign(local_node->consttype,
+							 &typlen, &typbyval, &typalign);
+		if (local_node->constbyval != typbyval ||
+			local_node->constlen != (int) typlen)
+			elog(ERROR,
+				 "Const metadata (constlen=%d, constbyval=%d) does not match type %u (typlen=%d, typbyval=%d)",
+				 local_node->constlen, (int) local_node->constbyval,
+				 local_node->consttype, (int) typlen, (int) typbyval);
+
+		local_node->constvalue = readDatumInternal(local_node->constbyval,
+												   &datum_length);
+		if (local_node->constlen > 0)
+		{
+			if (datum_length != (Size) local_node->constlen)
+				elog(ERROR, "datum length %zu does not match constlen %d",
+					 datum_length, local_node->constlen);
+		}
+		else if (local_node->constlen == -1)
+		{
+			struct varlena *v =
+				(struct varlena *) DatumGetPointer(local_node->constvalue);
+
+			if (datum_length < VARHDRSZ || VARATT_IS_EXTENDED(v))
+				elog(ERROR, "invalid varlena datum in Const");
+			if ((Size) VARSIZE(v) != datum_length)
+				elog(ERROR,
+					 "varlena header size %zu does not match datum length %zu",
+					 (Size) VARSIZE(v), datum_length);
+		}
+		else if (local_node->constlen == -2)
+		{
+			const char *str = DatumGetCString(local_node->constvalue);
+
+			if (datum_length < 1 ||
+				strnlen(str, datum_length) + 1 != datum_length)
+				elog(ERROR, "invalid cstring datum length %zu", datum_length);
+		}
+	}
+	/* SPANGRES END */
 
 	READ_DONE();
 }
@@ -279,8 +361,10 @@ _readBoolExpr(void)
 	READ_LOCALS(BoolExpr);
 
 	/* do-it-yourself enum representation */
-	token = pg_strtok(&length); /* skip :boolop */
-	token = pg_strtok(&length); /* get field value */
+	/* SPANGRES BEGIN */
+	token = pg_strtok_or_error(&length); /* skip :boolop */
+	token = pg_strtok_or_error(&length); /* get field value */
+	/* SPANGRES END */
 	if (length == 3 && strncmp(token, "and", 3) == 0)
 		local_node->boolop = AND_EXPR;
 	else if (length == 2 && strncmp(token, "or", 2) == 0)
@@ -302,12 +386,19 @@ _readA_Const(void)
 	READ_LOCALS(A_Const);
 
 	/* We expect either NULL or :val here */
-	token = pg_strtok(&length);
+	/* SPANGRES BEGIN */
+	token = pg_strtok_or_error(&length);
+	/* SPANGRES END */
 	if (length == 4 && strncmp(token, "NULL", 4) == 0)
 		local_node->isnull = true;
 	else
 	{
 		union ValUnion *tmp = nodeRead(NULL, 0);
+
+		/* SPANGRES BEGIN */
+		if (tmp == NULL)
+			elog(ERROR, "unexpected null value in A_Const");
+		/* SPANGRES END */
 
 		/* To forestall valgrind complaints, copy only the valid data */
 		switch (nodeTag(tmp))
@@ -384,7 +475,14 @@ _readRangeTblEntry(void)
 			/* The RTE must have a copy of the column type info, if any */
 			if (local_node->tablefunc)
 			{
-				TableFunc  *tf = local_node->tablefunc;
+				/* SPANGRES BEGIN */
+				TableFunc  *tf;
+
+				if (!IsA(local_node->tablefunc, TableFunc))
+					elog(ERROR, "expected TableFunc node, got %d",
+						 (int) nodeTag(local_node->tablefunc));
+				tf = local_node->tablefunc;
+				/* SPANGRES END */
 
 				local_node->coltypes = tf->coltypes;
 				local_node->coltypmods = tf->coltypmods;
@@ -439,9 +537,9 @@ _readA_Expr(void)
 
 	/* SPANGRES BEGIN */
 	READ_ENUM_FIELD(kind, A_Expr_Kind);
-	/* SPANGRES END */
 
-	token = pg_strtok(&length);
+	token = pg_strtok_or_error(&length);
+	/* SPANGRES END */
 
 	if (length == 3 && strncmp(token, "ANY", 3) == 0)
 	{
@@ -535,8 +633,10 @@ _readExtensibleNode(void)
 
 	READ_TEMP_LOCALS();
 
-	token = pg_strtok(&length); /* skip :extnodename */
-	token = pg_strtok(&length); /* get extnodename */
+	/* SPANGRES BEGIN */
+	token = pg_strtok_or_error(&length); /* skip :extnodename */
+	token = pg_strtok_or_error(&length); /* get extnodename */
+	/* SPANGRES END */
 
 	extnodename = nullable_string(token, length);
 	if (!extnodename)
@@ -615,7 +715,9 @@ parseNodeString(void)
 	/* Guard against stack overflow due to overly complex expressions */
 	check_stack_depth();
 
-	token = pg_strtok(&length);
+	/* SPANGRES BEGIN */
+	token = pg_strtok_or_error(&length);
+	/* SPANGRES END */
 
 #define MATCH(tokname, namelen) \
 	(length == namelen && memcmp(token, tokname, namelen) == 0)
@@ -638,8 +740,10 @@ parseNodeString(void)
  * Datum.  The string representation embeds length info, but not byValue,
  * so we must be told that.
  */
-Datum
-readDatum(bool typbyval)
+/* SPANGRES BEGIN */
+static Datum
+readDatumInternal(bool typbyval, Size *out_length)
+/* SPANGRES END */
 {
 	Size		length,
 				i;
@@ -651,7 +755,9 @@ readDatum(bool typbyval)
 	/*
 	 * read the actual length of the value
 	 */
-	token = pg_strtok(&tokenLength);
+	/* SPANGRES BEGIN */
+	token = pg_strtok_or_error(&tokenLength);
+	/* SPANGRES END */
 	length = atoui(token);
 
 	token = pg_strtok(&tokenLength);	/* read the '[' */
@@ -667,10 +773,9 @@ readDatum(bool typbyval)
 		s = (char *) (&res);
 		for (i = 0; i < (Size) sizeof(Datum); i++)
 		{
-			token = pg_strtok(&tokenLength);
 			/* SPANGRES BEGIN */
-			// Safely handle if `token` is NULL due to reaching end of input
-			s[i] = token ? (char) atoi(token) : 0;
+			token = pg_strtok_or_error(&tokenLength);
+			s[i] = (char) atoi(token);
 			/* SPANGRES END */
 		}
 	}
@@ -678,13 +783,17 @@ readDatum(bool typbyval)
 		res = (Datum) NULL;
 	else
 	{
+		/* SPANGRES BEGIN */
+		if (!AllocSizeIsValid(length) ||
+			strnlen(token + 1, length * 2) < length * 2)
+			elog(ERROR, "unexpected end of node string");
+		/* SPANGRES END */
 		s = (char *) palloc(length);
 		for (i = 0; i < length; i++)
 		{
-			token = pg_strtok(&tokenLength);
 			/* SPANGRES BEGIN */
-			// Safely handle if `token` is NULL due to reaching end of input
-			s[i] = token ? (char) atoi(token) : 0;
+			token = pg_strtok_or_error(&tokenLength);
+			s[i] = (char) atoi(token);
 			/* SPANGRES END */
 		}
 		res = PointerGetDatum(s);
@@ -695,8 +804,21 @@ readDatum(bool typbyval)
 		elog(ERROR, "expected \"]\" to end datum, but got \"%s\"; length = %zu",
 			 token ? token : "[NULL]", length);
 
+	/* SPANGRES BEGIN */
+	if (out_length != NULL)
+		*out_length = length;
+	/* SPANGRES END */
+
 	return res;
 }
+
+/* SPANGRES BEGIN */
+Datum
+readDatum(bool typbyval)
+{
+	return readDatumInternal(typbyval, NULL);
+}
+/* SPANGRES END */
 
 /*
  * common implementation for scalar-array-reading functions
@@ -719,6 +841,10 @@ fnname(int numCols) \
 		return NULL;			/* it was "<>", so return NULL pointer */ \
 	if (length != 1 || token[0] != '(') \
 		elog(ERROR, "unrecognized token: \"%.*s\"", length, token); \
+	/* SPANGRES BEGIN */ \
+	if (numCols < 0) \
+		elog(ERROR, "invalid scalar array length: %d", numCols); \
+	/* SPANGRES END */ \
 	vals = (datatype *) palloc(numCols * sizeof(datatype)); \
 	for (int i = 0; i < numCols; i++) \
 	{ \

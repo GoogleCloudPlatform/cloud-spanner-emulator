@@ -134,6 +134,9 @@ static auto kSupportedStatements =
 
     google::spanner::emulator::backend::ddl::DDLStatement::kDropSearchIndex,
 
+    google::spanner::emulator::backend::ddl::DDLStatement::kCreateVectorIndex,
+    google::spanner::emulator::backend::ddl::DDLStatement::kAlterVectorIndex,
+
     google::spanner::emulator::backend::ddl::DDLStatement::kCreateSequence,
     google::spanner::emulator::backend::ddl::DDLStatement::kAlterSequence,
     google::spanner::emulator::backend::ddl::DDLStatement::kDropSequence,
@@ -279,6 +282,10 @@ class SpangresSchemaPrinterImpl : public SpangresSchemaPrinter {
   std::string PrintDropSearchIndex(
       const google::spanner::emulator::backend::ddl::DropSearchIndex& statement) const;
 
+  std::string PrintCreateVectorIndex(
+      const google::spanner::emulator::backend::ddl::CreateVectorIndex& statement) const;
+  std::string PrintAlterVectorIndex(
+      const google::spanner::emulator::backend::ddl::AlterVectorIndex& statement) const;
   std::string PrintCreateLocalityGroup(
       const google::spanner::emulator::backend::ddl::CreateLocalityGroup& statement) const;
   void PrintStorageOption(const google::spanner::emulator::backend::ddl::SetOption& option,
@@ -395,6 +402,11 @@ SpangresSchemaPrinterImpl::PrintDDLStatement(
           PrintCreateSearchIndex(statement.create_search_index()));
     case google::spanner::emulator::backend::ddl::DDLStatement::kDropSearchIndex:
       return WrapOutput(PrintDropSearchIndex(statement.drop_search_index()));
+    case google::spanner::emulator::backend::ddl::DDLStatement::kCreateVectorIndex:
+      return WrapOutput(
+          PrintCreateVectorIndex(statement.create_vector_index()));
+    case google::spanner::emulator::backend::ddl::DDLStatement::kAlterVectorIndex:
+      return WrapOutput(PrintAlterVectorIndex(statement.alter_vector_index()));
     case google::spanner::emulator::backend::ddl::DDLStatement::kCreateSequence:
       return WrapOutput(PrintCreateSequence(statement.create_sequence()));
     case google::spanner::emulator::backend::ddl::DDLStatement::kAlterSequence:
@@ -1164,6 +1176,71 @@ std::string SpangresSchemaPrinterImpl::PrintDropSearchIndex(
   return output;
 }
 
+std::string SpangresSchemaPrinterImpl::PrintCreateVectorIndex(
+    const google::spanner::emulator::backend::ddl::CreateVectorIndex& statement) const {
+  std::vector<std::string> include_columns;
+  for (const google::spanner::emulator::backend::ddl::StoredColumnDefinition& col :
+       statement.stored_column_definition()) {
+    include_columns.push_back(QuoteIdentifier(col.name()));
+  }
+  std::string include =
+      include_columns.empty()
+          ? ""
+          : StrCat(" INCLUDE (", absl::StrJoin(include_columns, ", "), ")");
+
+  std::vector<std::string> conditions;
+
+  for (const std::string& column : statement.null_filtered_column()) {
+    conditions.push_back(CreateNotNullCondition(column));
+  }
+
+  std::string where = "";
+  if (!conditions.empty()) {
+    where = Substitute(" WHERE ($0)", absl::StrJoin(conditions, " AND "));
+  }
+
+  std::string with_clause;
+  std::string locality_group;
+  if (!statement.set_options().empty()) {
+    std::vector<std::string> options;
+    for (const google::spanner::emulator::backend::ddl::SetOption& option : statement.set_options()) {
+      if (option.option_name() == "locality_group") {
+        locality_group = " LOCALITY GROUP ";
+        if (option.null_value()) {
+          StrAppend(&locality_group, "NULL");
+        } else {
+          StrAppend(&locality_group, option.string_value());
+        }
+      } else {
+        options.push_back(FormatOptionAsNameValuePair(option));
+      }
+    }
+    if (!options.empty()) {
+      with_clause = StrCat(" WITH (", absl::StrJoin(options, ", "), ")");
+    }
+  }
+
+  return StrCat("CREATE INDEX ",
+                QuoteIdentifier(GetSchemaLocalName(statement.index_name())),
+                " ON ", QuoteQualifiedIdentifier(statement.index_base_name()),
+                " USING ScaNN (",
+                absl::StrJoin(statement.key(), ", ",
+                              [](std::string* out, const auto& key) {
+                                StrAppend(out, QuoteIdentifier(key.key_name()));
+                              }),
+                ")", include, with_clause, locality_group, where);
+}
+
+std::string SpangresSchemaPrinterImpl::PrintAlterVectorIndex(
+    const google::spanner::emulator::backend::ddl::AlterVectorIndex& statement) const {
+  if (statement.has_rebuild()) {
+    return StrCat("REINDEX INDEX CONCURRENTLY ",
+                  QuoteQualifiedIdentifier(statement.index_name()));
+  }
+  // Other AlterVectorIndex commands are unsupported by the printer right now.
+  return "";
+}
+
 std::string SpangresSchemaPrinterImpl::PrintCreateLocalityGroup(
     const google::spanner::emulator::backend::ddl::CreateLocalityGroup& statement) const {
   std::vector<std::string> output;
@@ -1359,6 +1436,7 @@ absl::StatusOr<std::string> SpangresSchemaPrinterImpl::PrintCreateQueue(
   output.push_back(absl::StrJoin(create_queue_entries, ",\n"));
 
   std::string after_create = ")";
+
   if (statement.has_interleave_clause()) {
     GOOGLESQL_ASSIGN_OR_RETURN(std::string interleave_in_string,
                      PrintInterleaveClause(statement.interleave_clause()));
@@ -2110,6 +2188,8 @@ absl::StatusOr<std::string> SpangresSchemaPrinterImpl::PrintForeignKeyAction(
       return "";
     case google::spanner::emulator::backend::ddl::ForeignKey::CASCADE:
       return StrCat(" ", action_type, " CASCADE");
+    case google::spanner::emulator::backend::ddl::ForeignKey::SET_NULL:
+      return StrCat(" ", action_type, " SET NULL");
     default:
       GOOGLESQL_RET_CHECK_FAIL() << "Unknown foreign key action type:"
                        << static_cast<int64_t>(action);

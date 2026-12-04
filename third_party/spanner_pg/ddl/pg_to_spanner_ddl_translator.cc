@@ -62,6 +62,7 @@
 #include "third_party/spanner_pg/ddl/pg_parse_tree_validator.h"
 #include "third_party/spanner_pg/ddl/translation_utils.h"
 #include "third_party/spanner_pg/interface/parser_output.h"
+#include "third_party/spanner_pg/postgres_includes/all.h"
 #include "third_party/spanner_pg/shims/error_shim.h"
 #include "third_party/spanner_pg/shims/timezone_helper.h"
 #include "third_party/spanner_pg/util/interval_helpers.h"
@@ -260,7 +261,8 @@ class PostgreSQLToSpannerDDLTranslatorImpl
         : ddl_translator_(ddl_translator), options_(options) {}
 
     absl::Status Translate(const IndexStmt& create_index_statement,
-                           google::spanner::emulator::backend::ddl::CreateIndex& out,
+                           std::variant<google::spanner::emulator::backend::ddl::CreateIndex,
+                                        google::spanner::emulator::backend::ddl::CreateVectorIndex>& out,
                            const TranslationOptions& options);
 
     absl::Status Translate(const AlterTableStmt& alter_index_statement,
@@ -311,6 +313,16 @@ class PostgreSQLToSpannerDDLTranslatorImpl
           "<column> is part of an index.",
           parent_statement));
     }
+
+    absl::Status TranslateVectorIndexOptions(
+        const IndexStmt& create_index_statement,
+        google::spanner::emulator::backend::ddl::CreateVectorIndex& create_vector_index);
+    absl::StatusOr<google::spanner::emulator::backend::ddl::CreateVectorIndex> TranslateVectorIndex(
+        const IndexStmt& create_index_statement,
+        const TranslationOptions& options);
+    absl::StatusOr<google::spanner::emulator::backend::ddl::CreateIndex> TranslateCreateIndex(
+        const IndexStmt& create_index_statement,
+        const TranslationOptions& options);
 
     const PostgreSQLToSpannerDDLTranslatorImpl& ddl_translator_;
     const TranslationOptions& options_;
@@ -418,9 +430,11 @@ class PostgreSQLToSpannerDDLTranslatorImpl
                                   const TranslationOptions& options) const;
   absl::Status TranslateDropSchema(const DropStmt& drop_statement,
                                    google::spanner::emulator::backend::ddl::DropSchema& out) const;
-  absl::Status TranslateCreateIndex(const IndexStmt& create_index_statement,
-                                    const TranslationOptions& options,
-                                    google::spanner::emulator::backend::ddl::CreateIndex& out) const;
+  absl::Status TranslateCreateIndex(
+      const IndexStmt& create_index_statement,
+      const TranslationOptions& options,
+      std::variant<google::spanner::emulator::backend::ddl::CreateIndex, google::spanner::emulator::backend::ddl::CreateVectorIndex>&
+          out) const;
   absl::Status TranslateAlterIndex(const AlterTableStmt& alter_index_statement,
                                    const TranslationOptions& options,
                                    google::spanner::emulator::backend::ddl::AlterIndex& out) const;
@@ -1014,6 +1028,15 @@ PostgreSQLToSpannerDDLTranslatorImpl::TranslateOption(
         absl::StrCat("Database option <", option_name, "> is not supported."));
   }
 
+  if ((option->PGName() == internal::PostgreSQLConstants::
+                               kSpangresDefaultIsolationLevelOptionName ||
+       option->PGName() == internal::PostgreSQLConstants::
+                               kSpangresDefaultReadLockModeOptionName) &&
+      !options.enable_default_isolation_level_read_lock_mode) {
+    return UnsupportedTranslationError(
+        absl::StrCat("Database option <", option_name, "> is not supported."));
+  }
+
   if (option->PGName() ==
           internal::PostgreSQLConstants::
               kSpangresColumnarPolicyOptionName &&
@@ -1445,6 +1468,9 @@ PostgreSQLToSpannerDDLTranslatorImpl::GetForeignKeyAction(
     }
     case FKCONSTR_ACTION_CASCADE: {
       return google::spanner::emulator::backend::ddl::ForeignKey::CASCADE;
+    }
+    case FKCONSTR_ACTION_SETNULL: {
+      return google::spanner::emulator::backend::ddl::ForeignKey::SET_NULL;
     }
     default:
       return UnsupportedTranslationError(
@@ -2107,6 +2133,11 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::TranslateAlterSequence(
           *out.mutable_set_options()->add_options()));
     }
   }
+  if (!out.has_set_options() || out.set_options().options().empty()) {
+    return UnsupportedTranslationError(
+        "Altering sequence with only no-op options (NO MINVALUE, NO MAXVALUE, "
+        "NO CYCLE, OWNED BY NONE) is not supported.");
+  }
 
   if (alter_statement.missing_ok) {
     out.set_existence_modifier(google::spanner::emulator::backend::ddl::IF_EXISTS);
@@ -2557,10 +2588,11 @@ PostgreSQLToSpannerDDLTranslatorImpl::TranslateAlterTableAlterIdentity(
           ->mutable_identity_column()
           ->clear_skip_range_max();
     }
+  } else {
+    return UnsupportedTranslationError(
+        "Altering identity column with only no-op options (NO MINVALUE, NO "
+        "MAXVALUE, NO CYCLE) is not supported.");
   }
-  // else ignore NO MINVALUE | NO MAXVALUE | NO CYCLE
-  // TODO: b/352174488 - When this bug is fixed, check whether it is fixed
-  // for <ALTER TABLE ... ALTER COLUMN ... SET ...> as well.
   return absl::OkStatus();
 }
 
@@ -3229,11 +3261,12 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::TranslateDropTable(
 }
 
 absl::Status PostgreSQLToSpannerDDLTranslatorImpl::TranslateCreateIndex(
-    const IndexStmt& create_index_statement, const TranslationOptions&
-    options, google::spanner::emulator::backend::ddl::CreateIndex& out) const {
+    const IndexStmt& create_index_statement, const TranslationOptions& options,
+    std::variant<google::spanner::emulator::backend::ddl::CreateIndex, google::spanner::emulator::backend::ddl::CreateVectorIndex>&
+        out) const {
   CreateIndexStatementTranslator translator(*this, options);
-  GOOGLESQL_RETURN_IF_ERROR(translator.Translate(create_index_statement, out,
-  options)); return absl::OkStatus();
+  GOOGLESQL_RETURN_IF_ERROR(translator.Translate(create_index_statement, out, options));
+  return absl::OkStatus();
 }
 
 absl::Status PostgreSQLToSpannerDDLTranslatorImpl::TranslateAlterIndex(
@@ -3248,6 +3281,41 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::TranslateAlterIndex(
 
   CreateIndexStatementTranslator translator(*this, options);
   GOOGLESQL_RETURN_IF_ERROR(translator.Translate(alter_index_statement, out));
+  return absl::OkStatus();
+}
+
+absl::Status PostgreSQLToSpannerDDLTranslatorImpl::TranslateReindex(
+    const ReindexStmt& reindex_statement, const TranslationOptions& options,
+    google::spanner::emulator::backend::ddl::AlterVectorIndex& out) const {
+  if (!options.enable_vector_index_rebuild) {
+    return UnsupportedTranslationError("<REINDEX> is not supported.");
+  }
+  if (reindex_statement.kind != REINDEX_OBJECT_INDEX) {
+    return UnsupportedTranslationError(
+        "<REINDEX> is only supported for indexes.");
+  }
+  GOOGLESQL_RETURN_IF_ERROR(ValidateParseTreeNode(reindex_statement, options));
+
+  GOOGLESQL_ASSIGN_OR_RETURN(std::string index_name,
+                   GetTableName(*reindex_statement.relation, "REINDEX"));
+  *out.mutable_index_name() = index_name;
+
+  bool concurrent = false;
+  if (reindex_statement.params != nullptr) {
+    for (int i = 0; i < reindex_statement.params->length; ++i) {
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          const DefElem* def_elem,
+          (GetListItemAsNode<DefElem, T_DefElem>(reindex_statement.params, i)));
+      if (strcmp(def_elem->defname, "concurrently") == 0) {
+        concurrent = true;
+      }
+    }
+  }
+
+  if (concurrent) {
+    out.mutable_rebuild();
+  }
+
   return absl::OkStatus();
 }
 
@@ -3379,6 +3447,11 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::TranslateAlterDatabase(
       // These options have `option.PGType()` as `T_Boolean` but
       // `arg->val.node.type` as `T_String`.
       if (option.PGType() == T_Boolean) {
+        if (arg->val.node.type != T_String) {
+          return UnsupportedTranslationError(
+              absl::StrCat("Unsupported option value for <", option.PGName(),
+                           "> in <ALTER DATABASE> statement."));
+        }
         if (arg->val.sval.sval == PGConstants::kPgTrueLiteral) {
           opt->set_bool_value(true);
         } else if (arg->val.sval.sval == PGConstants::kPgFalseLiteral) {
@@ -3413,7 +3486,15 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::TranslateAlterDatabase(
                 return UnsupportedTranslationError("Invalid time zone name.");
               }
             }
+            if (option.PGName() ==
+                    internal::PostgreSQLConstants::
+                        kSpangresDefaultIsolationLevelOptionName ||
+                option.PGName() == internal::PostgreSQLConstants::
+                                       kSpangresDefaultReadLockModeOptionName) {
+              opt->set_string_value(absl::AsciiStrToLower(arg->val.sval.sval));
+            } else {
               opt->set_string_value(arg->val.sval.sval);
+            }
             break;
           }
 
@@ -3571,6 +3652,7 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::TranslateCreateFunction(
           param->def_expr_string);
     }
   }
+  GOOGLESQL_RET_CHECK_LE(out.param_size(), FUNC_MAX_ARGS);
   const TypeName* t = function_statement.returnType;
   GOOGLESQL_ASSIGN_OR_RETURN(*out.mutable_return_typename(),
                    PgTypeNameToGoogleSqlString(*t, options));
@@ -3756,6 +3838,11 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::PopulateFunctionOptions(
       if (def_elem->defname ==
           internal::PostgreSQLConstants::kFunctionLanguageOptionName) {
         if (strcmp(arg_value->sval, "sql") == 0) {
+          // Leave `language` unset: `Function::SQL` is the implicit default for
+          // SQL UDFs in Spanner SDL (see `language.value_or(Function::SQL)` in
+          // `TranslateCreateFunctionStatement`), and explicitly setting it on
+          // `CreateFunction` causes `sdl_printer` to emit `LANGUAGE SQL AS
+          // (...)`, which the GoogleSQL analyzer rejects.
           continue;
         } else if (
             strcmp(arg_value->sval, "remote") == 0) {
@@ -4753,6 +4840,15 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::Visitor::Visit(
 
       break;
     }
+    case T_ReindexStmt: {
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          const ReindexStmt* statement,
+          (DowncastNode<ReindexStmt, T_ReindexStmt>(raw_statement.stmt)));
+      GOOGLESQL_RETURN_IF_ERROR(ddl_translator_.TranslateReindex(
+          *statement, options_,
+          *result_statement.mutable_alter_vector_index()));
+      break;
+    }
     case T_AlterTableStmt: {
       GOOGLESQL_ASSIGN_OR_RETURN(
           const AlterTableStmt* statement,
@@ -4803,8 +4899,18 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::Visitor::Visit(
       GOOGLESQL_ASSIGN_OR_RETURN(
           const IndexStmt* statement,
           (DowncastNode<IndexStmt, T_IndexStmt>(raw_statement.stmt)));
+      std::variant<google::spanner::emulator::backend::ddl::CreateIndex, google::spanner::emulator::backend::ddl::CreateVectorIndex>
+          create_index_variant;
       GOOGLESQL_RETURN_IF_ERROR(ddl_translator_.TranslateCreateIndex(
-          *statement, options_, *result_statement.mutable_create_index()));
+          *statement, options_, create_index_variant));
+      if (std::holds_alternative<google::spanner::emulator::backend::ddl::CreateIndex>(
+              create_index_variant)) {
+        *result_statement.mutable_create_index() =
+            std::get<google::spanner::emulator::backend::ddl::CreateIndex>(create_index_variant);
+      } else {
+        *result_statement.mutable_create_vector_index() =
+            std::get<google::spanner::emulator::backend::ddl::CreateVectorIndex>(create_index_variant);
+      }
       break;
     }
 
@@ -5163,12 +5269,171 @@ absl::Status ProcessColumnarPolicy(const IndexStmt& create_index_statement,
   return absl::OkStatus();
 }
 
-  absl::Status
-  PostgreSQLToSpannerDDLTranslatorImpl::CreateIndexStatementTranslator::Translate(
-      const IndexStmt& create_index_statement,
-      google::spanner::emulator::backend::ddl::CreateIndex& create_index_out,
-      const TranslationOptions& options) {
-    GOOGLESQL_RETURN_IF_ERROR(ValidateParseTreeNode(create_index_statement, options));
+namespace {
+absl::Status SetBoolOrNullOptionValue(const DefElem& elem,
+                                      absl::string_view error_msg,
+                                      google::spanner::emulator::backend::ddl::SetOption* set_option) {
+  if (elem.arg == nullptr || elem.arg->type != T_String) {
+    return absl::InvalidArgumentError(error_msg);
+  }
+  GOOGLESQL_ASSIGN_OR_RETURN(const String* arg_value,
+                   (DowncastNode<String, T_String>(elem.arg)));
+  const std::string value = arg_value->sval;
+  if (absl::AsciiStrToLower(value) == "null") {
+    set_option->set_null_value(true);
+  } else if (value == PGConstants::kPgTrueLiteral) {
+    set_option->set_bool_value(true);
+  } else if (value == PGConstants::kPgFalseLiteral) {
+    set_option->set_bool_value(false);
+  } else {
+    return absl::InvalidArgumentError(error_msg);
+  }
+  return absl::OkStatus();
+}
+}  // namespace
+
+absl::Status PostgreSQLToSpannerDDLTranslatorImpl::
+    CreateIndexStatementTranslator::TranslateVectorIndexOptions(
+        const IndexStmt& create_index_statement,
+        google::spanner::emulator::backend::ddl::CreateVectorIndex& create_vector_index) {
+  List* opts = create_index_statement.options;
+  std::set<std::string> valid_options = {
+      "distance_type", "tree_depth", "num_leaves", "num_branches",
+      "disable_search",
+  };
+  absl::flat_hash_set<std::string> seen_options;
+  for (int i = 0; i < list_length(opts); ++i) {
+    DefElem* elem = ::postgres_translator::internal::PostgresCastNode(
+        DefElem, opts->elements[i].ptr_value);
+    std::string name = absl::AsciiStrToLower(elem->defname);
+    if (!valid_options.contains(name)) {
+      return absl::InvalidArgumentError(absl::Substitute(
+          "Failed to provide valid option name for '$0' for vector indexes in "
+          "<CREATE INDEX> statement.",
+          elem->defname));
+    }
+    if (!seen_options.insert(name).second) {
+      return absl::InvalidArgumentError(absl::Substitute(
+          "Contains duplicate vector index option '$0' in <CREATE INDEX> "
+          "statement.",
+          elem->defname));
+    }
+
+    ::google::spanner::emulator::backend::ddl::SetOption* set_option =
+        create_vector_index.add_set_options();
+    set_option->set_option_name(name);
+
+    if (name == "distance_type") {
+      if (elem->arg->type != T_String) {
+        return absl::InvalidArgumentError(absl::Substitute(
+            "Failed to provide option value of type string for '$0' "
+            "for vector indexes in "
+            "<CREATE INDEX> statement.",
+            elem->defname));
+      }
+      GOOGLESQL_ASSIGN_OR_RETURN(const String* arg_value,
+                       (DowncastNode<String, T_String>(elem->arg)));
+      std::string value = absl::AsciiStrToUpper(arg_value->sval);
+      std::set<std::string> valid_distance_types = {"DOT_PRODUCT", "COSINE",
+                                                    "EUCLIDEAN"};
+      if (!valid_distance_types.contains(value)) {
+        return absl::InvalidArgumentError(
+            absl::Substitute("Failed to provide valid option value for '$0' "
+                             "for vector indexes in "
+                             "<CREATE INDEX> statement.",
+                             elem->defname));
+      }
+      set_option->set_string_value(value);
+    } else if (name == "disable_search"
+    ) {
+      const std::string value_error_msg = absl::Substitute(
+          "Unsupported option value in vector index option '$0' in "
+          "<CREATE INDEX> statement.",
+          name);
+      GOOGLESQL_RETURN_IF_ERROR(
+          SetBoolOrNullOptionValue(*elem, value_error_msg, set_option));
+    } else {
+      GOOGLESQL_ASSIGN_OR_RETURN(int64_t value, CheckedPgDefGetInt64(elem));
+      set_option->set_int64_value(value);
+    }
+  }
+
+  return absl::OkStatus();
+}
+
+absl::StatusOr<google::spanner::emulator::backend::ddl::CreateVectorIndex>
+PostgreSQLToSpannerDDLTranslatorImpl::CreateIndexStatementTranslator::
+    TranslateVectorIndex(const IndexStmt& create_index_statement,
+                         const TranslationOptions& options) {
+  if (!options.enable_vector_index) {
+    return UnsupportedTranslationError(
+        "Vector indexes are not supported in <CREATE INDEX> statement.");
+  }
+  google::spanner::emulator::backend::ddl::CreateVectorIndex create_vector_index;
+
+  GOOGLESQL_ASSIGN_OR_RETURN(std::string table_name,
+                   ddl_translator_.GetTableName(
+                       *create_index_statement.relation, "CREATE INDEX"));
+
+  create_vector_index.set_index_name(create_index_statement.idxname);
+  create_vector_index.set_index_base_name(table_name);
+
+  // Process key column
+  if (create_index_statement.indexParams->length != 1) {
+    return UnsupportedTranslationError(
+        "Only one key column is supported for vector indexes in <CREATE INDEX> "
+        "statement.");
+  }
+  auto key_list = StructList<IndexElem*>(create_index_statement.indexParams);
+  IndexElem* index_elem = *key_list.begin();
+
+  if (index_elem->ordering != SORTBY_DEFAULT) {
+    return UnsupportedTranslationError(
+        "Sort order is not supported for vector index key in <CREATE INDEX> "
+        "statement.");
+  }
+
+  google::spanner::emulator::backend::ddl::KeyPartClause::Order ordering;
+  GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view key_name,
+                   TranslateIndexElem(*index_elem, ordering, options_));
+  google::spanner::emulator::backend::ddl::KeyPartClause* key_part = create_vector_index.add_key();
+  key_part->set_key_name(key_name);
+
+  // Process INCLUDE columns that are translated into STORED columns
+  for (IndexElem* index_elem :
+       StructList<IndexElem*>(create_index_statement.indexIncludingParams)) {
+    google::spanner::emulator::backend::ddl::KeyPartClause::Order ordering;
+    GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view key_name,
+                     TranslateIndexElem(*index_elem, ordering, options_));
+    google::spanner::emulator::backend::ddl::StoredColumnDefinition* stored_column =
+        create_vector_index.add_stored_column_definition();
+    stored_column->set_name(key_name);
+  }
+
+  GOOGLESQL_RETURN_IF_ERROR(ProcessLocalityGroup(create_index_statement,
+                                       create_vector_index, options));
+
+  GOOGLESQL_RETURN_IF_ERROR(
+      TranslateVectorIndexOptions(create_index_statement, create_vector_index));
+
+  if (create_index_statement.whereClause != nullptr) {
+    GOOGLESQL_RETURN_IF_ERROR(TranslateWhereNode(create_index_statement.whereClause,
+                                       &null_filtered_columns_,
+                                       "CREATE INDEX"));
+  }
+
+  for (absl::string_view key_name : null_filtered_columns_) {
+    create_vector_index.add_null_filtered_column(key_name);
+  }
+
+  return create_vector_index;
+}
+
+absl::StatusOr<google::spanner::emulator::backend::ddl::CreateIndex> PostgreSQLToSpannerDDLTranslatorImpl::
+    CreateIndexStatementTranslator::TranslateCreateIndex(
+        const IndexStmt& create_index_statement,
+        const TranslationOptions& options) {
+  google::spanner::emulator::backend::ddl::CreateIndex create_index_out;
 
   if (create_index_statement.nulls_not_distinct) {
     return UnsupportedTranslationError(
@@ -5252,6 +5517,25 @@ absl::Status ProcessColumnarPolicy(const IndexStmt& create_index_statement,
 
   if (create_index_statement.if_not_exists && options.enable_if_not_exists) {
     create_index_out.set_existence_modifier(google::spanner::emulator::backend::ddl::IF_NOT_EXISTS);
+  }
+
+  return create_index_out;
+}
+
+absl::Status
+PostgreSQLToSpannerDDLTranslatorImpl::CreateIndexStatementTranslator::Translate(
+    const IndexStmt& create_index_statement,
+    std::variant<google::spanner::emulator::backend::ddl::CreateIndex, google::spanner::emulator::backend::ddl::CreateVectorIndex>&
+        create_index_out,
+    const TranslationOptions& options) {
+  GOOGLESQL_RETURN_IF_ERROR(ValidateParseTreeNode(create_index_statement, options));
+
+  if (strcmp(create_index_statement.accessMethod, VECTOR_INDEX_TYPE) == 0) {
+    GOOGLESQL_ASSIGN_OR_RETURN(create_index_out,
+                     TranslateVectorIndex(create_index_statement, options));
+  } else {
+    GOOGLESQL_ASSIGN_OR_RETURN(create_index_out,
+                     TranslateCreateIndex(create_index_statement, options));
   }
 
   return absl::OkStatus();

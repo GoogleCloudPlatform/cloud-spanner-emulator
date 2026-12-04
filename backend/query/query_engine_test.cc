@@ -74,6 +74,7 @@ using testing::AllOf;
 using testing::ElementsAre;
 using testing::Field;
 using testing::HasSubstr;
+using testing::IsEmpty;
 using testing::IsTrue;
 using testing::Property;
 using testing::Return;
@@ -262,6 +263,14 @@ class QueryEngineTestBase : public testing::Test {
   }
   const Schema* queue_schema() { return queue_schema_.get(); }
   RowReader* queue_reader() { return &queue_reader_; }
+  // Builds a RECEIVE_<queue> query carrying the streaming metadata supplied by
+  // ExecuteStreamingSql; queue receive queries are rejected without it.
+  Query QueueReceiveQuery(std::string sql) {
+    queue_receive_metadata_ = QueueReceiveMetadata();
+    Query query{std::move(sql)};
+    query.queue_receive_metadata = &queue_receive_metadata_;
+    return query;
+  }
   RowReader* change_stream_partition_table_reader() {
     return &change_stream_partition_table_reader_;
   }
@@ -389,6 +398,7 @@ class QueryEngineTestBase : public testing::Test {
           googlesql::types::TimestampType()},
          {{Int64(1), Bytes("one"), Timestamp(absl::FromUnixSeconds(1))},
           {Int64(2), Bytes("two"), Timestamp(absl::FromUnixSeconds(2))}}}}}};
+  QueueReceiveMetadata queue_receive_metadata_;
 
   test::TestRowReader property_graph_reader_{
       {{"node_table",
@@ -747,9 +757,17 @@ TEST_P(QueryEngineTest, QueueReceiveTvf) {
           : "SELECT * FROM RECEIVE_myqueue("
             "max_batch_size => 10, max_duration => '10s', priority => 1)";
 
+  // Queue receive queries are rejected without the streaming metadata that
+  // ExecuteStreamingSql supplies.
+  EXPECT_THAT(query_engine().ExecuteSql(
+                  Query{sql}, QueryContext{queue_schema(), queue_reader()}),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Queue receive queries must be executed via "
+                                 "ExecuteStreamingSql.")));
+
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       QueryResult result,
-      query_engine().ExecuteSql(Query{sql},
+      query_engine().ExecuteSql(QueueReceiveQuery(sql),
                                 QueryContext{queue_schema(), queue_reader()}));
 
   if (GetParam() == POSTGRESQL) {
@@ -787,12 +805,62 @@ TEST_P(QueryEngineTest, QueueReceiveTvf) {
   EXPECT_FALSE(result.rows->Next());
 }
 
+TEST_P(QueryEngineTest, QueueReceiveTvfWithDeliveryDisabled) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const Schema> disabled_schema,
+      test::CreateSchemaFromDDL(
+          GetParam() == POSTGRESQL
+              ? std::vector<
+                    std::
+                        string>{R"(CREATE QUEUE dqueue (id bigint NOT NULL, "Payload" bytea NOT NULL, PRIMARY KEY(id)) WITH (receive_mode = 'PULL', disable_delivery = true))"}
+              : std::vector<
+                    std::
+                        string>{R"(CREATE QUEUE dqueue (id INT64 NOT NULL, Payload BYTES(MAX) NOT NULL) PRIMARY KEY (id), OPTIONS (receive_mode = 'PULL', disable_delivery = true))"},
+          type_factory(), /*proto_descriptor_bytes=*/"", GetParam()));
+  test::TestRowReader disabled_reader{
+      {{"dqueue",
+        {{"id", "Payload", "DeliverTime"},
+         {googlesql::types::Int64Type(), googlesql::types::BytesType(),
+          googlesql::types::TimestampType()},
+         {{Int64(1), Bytes("msg"), NullTimestamp()}}}}}};
+
+  // The query is accepted but, with delivery disabled, yields no messages.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      QueryResult result,
+      query_engine().ExecuteSql(
+          QueueReceiveQuery(GetParam() == POSTGRESQL
+                                ? "SELECT id, \"Payload\" FROM "
+                                  "spanner.receive_dqueue(NULL, NULL, NULL)"
+                                : "SELECT id, Payload FROM RECEIVE_dqueue()"),
+          QueryContext{disabled_schema.get(), &disabled_reader}));
+  EXPECT_THAT(GetAllColumnValues(std::move(result.rows)),
+              IsOkAndHolds(IsEmpty()));
+}
+
 TEST_P(QueryEngineTest, QueueRenewLeaseTvf) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      QueryResult receive_result,
+      query_engine().ExecuteSql(
+          QueueReceiveQuery(GetParam() == POSTGRESQL
+                                ? "SELECT spanner_lease_token FROM "
+                                  "spanner.receive_myqueue(NULL, NULL, NULL)"
+                                : "SELECT SpannerLeaseToken FROM "
+                                  "RECEIVE_myqueue()"),
+          QueryContext{queue_schema(), queue_reader()}));
+  EXPECT_THAT(
+      GetAllColumnValues(std::move(receive_result.rows)),
+      IsOkAndHolds(ElementsAre(ElementsAre(String("mock-lease-token-1")),
+                               ElementsAre(String("mock-lease-token-2")))));
+
+  // Renewing live tokens rotates them and extends the lease. Tokens that do
+  // not identify a live lease are reported with a NULL.
   std::string sql =
       GetParam() == POSTGRESQL
-          ? "SELECT * FROM spanner.renewlease_myqueue(ARRAY['tok1', 'tok2'])"
+          ? "SELECT * FROM "
+            "spanner.renewlease_myqueue(ARRAY['mock-lease-token-1', "
+            "'tok2'])"
           : "SELECT * FROM RENEWLEASE_myqueue("
-            "lease_tokens => ARRAY['tok1', 'tok2'])";
+            "lease_tokens => ARRAY['mock-lease-token-1', 'tok2'])";
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       QueryResult result,
@@ -811,14 +879,14 @@ TEST_P(QueryEngineTest, QueueRenewLeaseTvf) {
   }
 
   EXPECT_TRUE(result.rows->Next());
-  EXPECT_EQ(result.rows->ColumnValue(0), String("tok1"));
-  EXPECT_EQ(result.rows->ColumnValue(1), String("tok1-renewed"));
+  EXPECT_EQ(result.rows->ColumnValue(0), String("mock-lease-token-1"));
+  EXPECT_EQ(result.rows->ColumnValue(1), String("mock-lease-token-3"));
   EXPECT_FALSE(result.rows->ColumnValue(2).is_null());
 
   EXPECT_TRUE(result.rows->Next());
   EXPECT_EQ(result.rows->ColumnValue(0), String("tok2"));
-  EXPECT_EQ(result.rows->ColumnValue(1), String("tok2-renewed"));
-  EXPECT_FALSE(result.rows->ColumnValue(2).is_null());
+  EXPECT_TRUE(result.rows->ColumnValue(1).is_null());
+  EXPECT_TRUE(result.rows->ColumnValue(2).is_null());
 
   EXPECT_FALSE(result.rows->Next());
 
@@ -826,23 +894,25 @@ TEST_P(QueryEngineTest, QueueRenewLeaseTvf) {
   Query param_query =
       GetParam() == POSTGRESQL
           ? Query{"SELECT * FROM spanner.renewlease_myqueue(ARRAY[$1, $2])",
-                  {{"p1", String("tok1")}, {"p2", String("tok2")}}}
+                  {{"p1", String("mock-lease-token-3")},
+                   {"p2", String("mock-lease-token-1")}}}
           : Query{
                 "SELECT * FROM RENEWLEASE_myqueue("
                 "lease_tokens => ARRAY[@t1, @t2])",
-                {{"t1", String("tok1")}, {"t2", String("tok2")}}};
+                {{"t1", String("mock-lease-token-3")},
+                 {"t2", String("mock-lease-token-1")}}};
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       QueryResult param_result,
       query_engine().ExecuteSql(param_query,
                                 QueryContext{queue_schema(), queue_reader()}));
   EXPECT_TRUE(param_result.rows->Next());
-  EXPECT_EQ(param_result.rows->ColumnValue(0), String("tok1"));
-  EXPECT_EQ(param_result.rows->ColumnValue(1), String("tok1-renewed"));
+  EXPECT_EQ(param_result.rows->ColumnValue(0), String("mock-lease-token-3"));
+  EXPECT_EQ(param_result.rows->ColumnValue(1), String("mock-lease-token-4"));
   EXPECT_FALSE(param_result.rows->ColumnValue(2).is_null());
   EXPECT_TRUE(param_result.rows->Next());
-  EXPECT_EQ(param_result.rows->ColumnValue(0), String("tok2"));
-  EXPECT_EQ(param_result.rows->ColumnValue(1), String("tok2-renewed"));
-  EXPECT_FALSE(param_result.rows->ColumnValue(2).is_null());
+  EXPECT_EQ(param_result.rows->ColumnValue(0), String("mock-lease-token-1"));
+  EXPECT_TRUE(param_result.rows->ColumnValue(1).is_null());
+  EXPECT_TRUE(param_result.rows->ColumnValue(2).is_null());
   EXPECT_FALSE(param_result.rows->Next());
 
   // NULL token in lease_tokens array fails with INVALID_ARGUMENT.
@@ -877,7 +947,7 @@ TEST_P(QueryEngineTest, QueueTvfValidationAndExtensions) {
                                  : "SELECT * FROM RECEIVE_myqueue()";
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(QueryResult future_res,
                        query_engine().ExecuteSql(
-                           Query{recv_all_sql},
+                           QueueReceiveQuery(recv_all_sql),
                            QueryContext{queue_schema(), &reader_with_future}));
   EXPECT_TRUE(future_res.rows->Next());
   EXPECT_EQ(future_res.rows->ColumnValue(0), Int64(1));
@@ -887,45 +957,50 @@ TEST_P(QueryEngineTest, QueueTvfValidationAndExtensions) {
   EXPECT_EQ(future_res.rows->ColumnValue(5), Bool(true));
   EXPECT_FALSE(future_res.rows->Next());
 
-  // 1. Test max_batch_size = 1 sets SpannerLastBatchMessage = true on row 1.
+  // 1. Test max_batch_size = 1 sets SpannerLastBatchMessage = true on the
+  //    single returned row. Message 1 is still leased by the receive above (the
+  //    lease is tracked per database across queries), so the batch holds the
+  //    next deliverable message, 2.
   std::string batch1_sql =
       GetParam() == POSTGRESQL
           ? pg_recv_sql("1, NULL, NULL")
           : "SELECT * FROM RECEIVE_myqueue(max_batch_size => 1)";
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       QueryResult batch1_res,
-      query_engine().ExecuteSql(Query{batch1_sql},
+      query_engine().ExecuteSql(QueueReceiveQuery(batch1_sql),
                                 QueryContext{queue_schema(), queue_reader()}));
   EXPECT_TRUE(batch1_res.rows->Next());
-  EXPECT_EQ(batch1_res.rows->ColumnValue(0), Int64(1));
+  EXPECT_EQ(batch1_res.rows->ColumnValue(0), Int64(2));
   EXPECT_EQ(batch1_res.rows->ColumnValue(5), Bool(true));
   EXPECT_FALSE(batch1_res.rows->Next());
 
   // 2. Test argument validation errors.
   EXPECT_THAT(
       query_engine().ExecuteSql(
-          Query{GetParam() == POSTGRESQL
-                    ? pg_recv_sql("0, NULL, NULL")
-                    : "SELECT * FROM RECEIVE_myqueue(max_batch_size => 0)"},
+          QueueReceiveQuery(
+              GetParam() == POSTGRESQL
+                  ? pg_recv_sql("0, NULL, NULL")
+                  : "SELECT * FROM RECEIVE_myqueue(max_batch_size => 0)"),
           QueryContext{queue_schema(), queue_reader()}),
       StatusIs(absl::StatusCode::kInvalidArgument,
                HasSubstr("Max batch size 0 for Queue Receive TVF is invalid; "
                          "must be between 1 and 1000.")));
 
   EXPECT_THAT(query_engine().ExecuteSql(
-                  Query{GetParam() == POSTGRESQL
-                            ? pg_recv_sql("10, 5, NULL")
-                            : "SELECT * FROM RECEIVE_myqueue(priority => 5)"},
+                  QueueReceiveQuery(
+                      GetParam() == POSTGRESQL
+                          ? pg_recv_sql("10, 5, NULL")
+                          : "SELECT * FROM RECEIVE_myqueue(priority => 5)"),
                   QueryContext{queue_schema(), queue_reader()}),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("Invalid priority for Queue Receive TVF.")));
 
   EXPECT_THAT(
       query_engine().ExecuteSql(
-          Query{
+          QueueReceiveQuery(
               GetParam() == POSTGRESQL
                   ? pg_recv_sql("10, 1, 'invalid'")
-                  : "SELECT * FROM RECEIVE_myqueue(max_duration => 'invalid')"},
+                  : "SELECT * FROM RECEIVE_myqueue(max_duration => 'invalid')"),
           QueryContext{queue_schema(), queue_reader()}),
       StatusIs(absl::StatusCode::kInvalidArgument,
                HasSubstr("Invalid max_duration format.")));
@@ -933,7 +1008,8 @@ TEST_P(QueryEngineTest, QueueTvfValidationAndExtensions) {
   if (GetParam() == GOOGLE_STANDARD_SQL) {
     EXPECT_THAT(
         query_engine().ExecuteSql(
-            Query{"SELECT * FROM RECEIVE_myqueue(max_batch_size => 1 + 1)"},
+            QueueReceiveQuery(
+                "SELECT * FROM RECEIVE_myqueue(max_batch_size => 1 + 1)"),
             QueryContext{queue_schema(), queue_reader()}),
         StatusIs(absl::StatusCode::kInvalidArgument,
                  HasSubstr("Argument 0 is not a literal or parameter. Implicit "
@@ -956,7 +1032,7 @@ TEST_P(QueryEngineTest, QueueTvfValidationAndExtensions) {
                  "BY 1"
                : "SELECT * FROM RENEWLEASE_myqueue(ARRAY['t1']) ORDER BY 1"}) {
     EXPECT_THAT(
-        query_engine().ExecuteSql(Query{invalid_sql},
+        query_engine().ExecuteSql(QueueReceiveQuery(invalid_sql),
                                   QueryContext{queue_schema(), queue_reader()}),
         StatusIs(absl::StatusCode::kInvalidArgument,
                  HasSubstr("Queue TVF must not be combined with any other SQL "
@@ -1000,11 +1076,11 @@ TEST_P(QueryEngineTest, QueueTvfValidationAndExtensions) {
     GOOGLESQL_ASSERT_OK_AND_ASSIGN(
         QueryResult placement_res,
         query_engine().ExecuteSql(
-            Query{
+            QueueReceiveQuery(
                 GetParam() == POSTGRESQL
                     ? "SELECT id, \"Payload\" FROM "
                       "spanner.receive_pqueue_placement_p1(NULL, NULL, NULL)"
-                    : "SELECT id, Payload FROM RECEIVE_pqueue_PLACEMENT_p1()"},
+                    : "SELECT id, Payload FROM RECEIVE_pqueue_PLACEMENT_p1()"),
             QueryContext{placement_schema.get(), &placement_reader}));
     EXPECT_THAT(
         GetAllColumnValues(std::move(placement_res.rows)),
@@ -1028,7 +1104,7 @@ TEST_P(QueryEngineTest, QueueTvfValidationAndExtensions) {
     GOOGLESQL_ASSERT_OK_AND_ASSIGN(
         QueryResult deliver_time_res,
         query_engine().ExecuteSql(
-            Query{"SELECT * FROM RECEIVE_dtqueue()"},
+            QueueReceiveQuery("SELECT * FROM RECEIVE_dtqueue()"),
             QueryContext{deliver_time_schema.get(), &deliver_time_reader}));
     EXPECT_THAT(
         GetColumnNames(*deliver_time_res.rows),

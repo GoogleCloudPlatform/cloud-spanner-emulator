@@ -926,6 +926,136 @@ std::unique_ptr<const backend::Schema> CreateSchemaWithForeignKeyOnDelete(
   return *std::move(schema);
 }
 
+std::unique_ptr<const backend::Schema>
+CreateSchemaWithForeignKeyOnDeleteSetNull(
+    googlesql::TypeFactory* type_factory,
+    database_api::DatabaseDialect dialect) {
+  test::ScopedEmulatorFeatureFlagsSetter setter(
+      {.enable_fk_delete_set_null_action = true});
+  std::string referenced_table = R"(
+      CREATE TABLE referenced_table (
+        k1 INT64 NOT NULL,
+        c1 STRING(20),
+        c2 STRING(20),
+      ) PRIMARY KEY (k1)
+  )";
+  std::string referencing_table = R"(
+      CREATE TABLE referencing_table (
+        k1 INT64 NOT NULL,
+        c1 INT64,
+        c2 STRING(20),
+        CONSTRAINT C1 FOREIGN KEY (c1)
+          REFERENCES referenced_table (k1) ON DELETE SET NULL,
+      ) PRIMARY KEY (k1)
+  )";
+  if (dialect == database_api::DatabaseDialect::POSTGRESQL) {
+    referenced_table = R"(
+        CREATE TABLE referenced_table (
+          k1 bigint NOT NULL,
+          c1 character varying(20),
+          c2 character varying(20),
+          PRIMARY KEY (k1)
+        )
+    )";
+    referencing_table = R"(
+        CREATE TABLE referencing_table (
+          k1 bigint NOT NULL,
+          c1 bigint,
+          c2 character varying(20),
+          PRIMARY KEY (k1),
+          CONSTRAINT C1 FOREIGN KEY (c1)
+            REFERENCES referenced_table (k1) ON DELETE SET NULL
+        )
+    )";
+  }
+  absl::StatusOr<std::unique_ptr<const backend::Schema>> schema =
+      CreateSchemaFromDDL(
+          {
+              referenced_table,
+              referencing_table,
+          },
+          type_factory, "" /*proto_descriptor_bytes*/, dialect);
+  if (!schema.ok()) {
+    ABSL_LOG(ERROR) << "Failed to create the schema: " << schema.status();
+    return nullptr;
+  }
+  return *std::move(schema);
+}
+
+std::unique_ptr<const backend::Schema>
+CreateSchemaWithForeignKeyOnDeleteCascadeAndSetNull(
+    googlesql::TypeFactory* type_factory,
+    database_api::DatabaseDialect dialect) {
+  test::ScopedEmulatorFeatureFlagsSetter setter({
+      .enable_fk_delete_cascade_action = true,
+      .enable_fk_delete_set_null_action = true,
+  });
+  std::string referenced_table = R"(
+      CREATE TABLE referenced_table (
+        k1 INT64 NOT NULL,
+        c1 STRING(20),
+        c2 STRING(20),
+      ) PRIMARY KEY (k1)
+  )";
+  std::string referencing_table_cascade = R"(
+      CREATE TABLE referencing_table_cascade (
+        k1 INT64 NOT NULL,
+        c1 STRING(20),
+        CONSTRAINT C_Cascade FOREIGN KEY (k1)
+          REFERENCES referenced_table (k1) ON DELETE CASCADE,
+      ) PRIMARY KEY (k1)
+  )";
+  std::string referencing_table_set_null = R"(
+      CREATE TABLE referencing_table_set_null (
+        k1 INT64 NOT NULL,
+        c1 INT64,
+        CONSTRAINT C_SetNull FOREIGN KEY (c1)
+          REFERENCES referenced_table (k1) ON DELETE SET NULL,
+      ) PRIMARY KEY (k1)
+  )";
+  if (dialect == database_api::DatabaseDialect::POSTGRESQL) {
+    referenced_table = R"(
+        CREATE TABLE referenced_table (
+          k1 bigint NOT NULL,
+          c1 character varying(20),
+          c2 character varying(20),
+          PRIMARY KEY (k1)
+        )
+    )";
+    referencing_table_cascade = R"(
+        CREATE TABLE referencing_table_cascade (
+          k1 bigint NOT NULL,
+          c1 character varying(20),
+          PRIMARY KEY (k1),
+          CONSTRAINT C_Cascade FOREIGN KEY (k1)
+            REFERENCES referenced_table (k1) ON DELETE CASCADE
+        )
+    )";
+    referencing_table_set_null = R"(
+        CREATE TABLE referencing_table_set_null (
+          k1 bigint NOT NULL,
+          c1 bigint,
+          PRIMARY KEY (k1),
+          CONSTRAINT C_SetNull FOREIGN KEY (c1)
+            REFERENCES referenced_table (k1) ON DELETE SET NULL
+        )
+    )";
+  }
+  absl::StatusOr<std::unique_ptr<const backend::Schema>> schema =
+      CreateSchemaFromDDL(
+          {
+              referenced_table,
+              referencing_table_cascade,
+              referencing_table_set_null,
+          },
+          type_factory, "" /*proto_descriptor_bytes*/, dialect);
+  if (!schema.ok()) {
+    ABSL_LOG(ERROR) << "Failed to create the schema: " << schema.status();
+    return nullptr;
+  }
+  return *std::move(schema);
+}
+
 std::unique_ptr<const backend::Schema> CreateSchemaWithView(
     googlesql::TypeFactory* type_factory) {
   test::ScopedEmulatorFeatureFlagsSetter setter({.enable_views = true});

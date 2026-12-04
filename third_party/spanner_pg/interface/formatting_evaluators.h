@@ -37,6 +37,7 @@
 #include <string>
 
 #include "absl/status/statusor.h"
+#include "absl/strings/cord.h"
 #include "absl/strings/string_view.h"
 
 namespace postgres_translator::function_evaluators {
@@ -63,6 +64,12 @@ absl::StatusOr<std::string> NumericToChar(
 // return `NULL` if an empty string format is given.
 absl::StatusOr<std::unique_ptr<std::string>> NumericToNumber(
     absl::string_view value, absl::string_view number_format);
+
+// Returns the given string suitably quoted to be used as an identifier in an
+// SQL statement string. Quotes are added only if necessary (i.e., if the string
+// contains non-identifier characters or would be case-folded). Embedded quotes
+// are properly doubled.
+absl::StatusOr<absl::Cord> QuoteIdent(absl::string_view ident);
 }  // namespace postgres_translator::function_evaluators
 
 #endif  // INTERFACE_FORMATTING_EVALUATORS_H_

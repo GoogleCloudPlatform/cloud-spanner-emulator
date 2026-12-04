@@ -47,6 +47,7 @@ class ForeignKey : public SchemaNode {
     kActionUnspecified,
     kNoAction,
     kCascade,
+    kSetNull,
   };
 
   static absl::string_view ActionName(ForeignKey::Action action) {
@@ -57,6 +58,8 @@ class ForeignKey : public SchemaNode {
         return "NO ACTION";
       case ForeignKey::Action::kCascade:
         return "CASCADE";
+      case ForeignKey::Action::kSetNull:
+        return "SET NULL";
     }
     ABSL_LOG(ERROR) << "Unexpected value for ForeignKey::Action enum: "
                     << static_cast<int>(action);

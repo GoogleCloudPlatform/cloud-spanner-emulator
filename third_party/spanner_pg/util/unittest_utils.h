@@ -37,6 +37,7 @@
 #include "googlesql/public/analyzer.h"
 #include "googlesql/public/analyzer_options.h"
 #include "googlesql/public/catalog.h"
+#include "googlesql/public/types/type_factory.h"
 #include "absl/status/status.h"
 #include "third_party/spanner_pg/catalog/engine_system_catalog.h"
 #include "third_party/spanner_pg/postgres_includes/all.h"
@@ -87,7 +88,8 @@ absl::StatusOr<Query*> AnalyzeFromPostgresForTest(
 // behaviors with different AnalyzerOptions.
 absl::StatusOr<std::unique_ptr<const googlesql::AnalyzerOutput>>
 ParseAnalyzeAndTransformStatement(const std::string& sql,
-                                  const googlesql::AnalyzerOptions& options);
+                                  const googlesql::AnalyzerOptions& options,
+                                  googlesql::TypeFactory* type_factory);
 
 // Parses and analyzes a GoogleSQL string, producing a GoogleSQL resolved AST
 // and put it into `gsql_output` in case of success.
@@ -134,7 +136,8 @@ absl::StatusOr<Query*> BuildPgQuery(const std::string& sql);
 // creates a local 'CatalogAdapter' already.
 absl::StatusOr<std::unique_ptr<googlesql::ResolvedStatement>>
 ForwardTransformQuery(const std::string& sql,
-                      const googlesql::AnalyzerOptions& analyzer_options);
+                      const googlesql::AnalyzerOptions& analyzer_options,
+                      googlesql::TypeFactory* type_factory);
 
 }  // namespace postgres_translator::spangres::test
 
