@@ -158,6 +158,7 @@ static constexpr char kDepenentColumn[] = "DEPENDENT_COLUMN";
 static constexpr char kIndexes[] = "INDEXES";
 static constexpr char kIndex[] = "INDEX";
 static constexpr char kVectorIndex[] = "VECTOR";
+static constexpr char kScaNNIndex[] = "ScaNN";
 static constexpr char kSearchIndex[] = "SEARCH";
 static constexpr char kIndexName[] = "INDEX_NAME";
 static constexpr char kIndexType[] = "INDEX_TYPE";
@@ -203,6 +204,7 @@ static constexpr char kDeleteRule[] = "DELETE_RULE";
 static constexpr char kSimple[] = "SIMPLE";
 static constexpr char kNoAction[] = "NO ACTION";
 static constexpr char kCascade[] = "CASCADE";
+static constexpr char kSetNull[] = "SET NULL";
 static constexpr char kKeyColumnUsage[] = "KEY_COLUMN_USAGE";
 static constexpr char kConstraintColumnUsage[] = "CONSTRAINT_COLUMN_USAGE";
 static constexpr char kPositionInUniqueConstraint[] =
@@ -218,10 +220,6 @@ static constexpr char kChangeStreams[] = "CHANGE_STREAMS";
 static constexpr char kChangeStreamTables[] = "CHANGE_STREAM_TABLES";
 static constexpr char kChangeStreamColumns[] = "CHANGE_STREAM_COLUMNS";
 static constexpr char kChangeStreamOptions[] = "CHANGE_STREAM_OPTIONS";
-static constexpr char kChangeStreamRetentionPeriodOptionName[] =
-    "retention_period";
-static constexpr char kChangeStreamValueCaptureTypeOptionName[] =
-    "value_capture_type";
 static constexpr char kModels[] = "MODELS";
 static constexpr char kModelOptions[] = "MODEL_OPTIONS";
 static constexpr char kModelColumns[] = "MODEL_COLUMNS";
@@ -833,6 +831,31 @@ void InformationSchemaCatalog::FillDatabaseOptionsTable() {
     rows.push_back(GetRowFromRowKVs(table, specific_kvs));
   }
 
+  if (default_schema_->options() != nullptr &&
+      default_schema_->options()->default_transaction_isolation().has_value()) {
+    specific_kvs.clear();
+    specific_kvs[kSchemaName] = DialectDefaultSchema();
+    specific_kvs[kOptionType] = String(
+        dialect_ == DatabaseDialect::POSTGRESQL ? kCharacterVarying : kString);
+    specific_kvs[kOptionName] =
+        String(ddl::kDefaultTransactionIsolationOptionName);
+    specific_kvs[kOptionValue] = String(
+        default_schema_->options()->default_transaction_isolation().value());
+    rows.push_back(GetRowFromRowKVs(table, specific_kvs));
+  }
+
+  if (default_schema_->options() != nullptr &&
+      default_schema_->options()->default_read_lock_mode().has_value()) {
+    specific_kvs.clear();
+    specific_kvs[kSchemaName] = DialectDefaultSchema();
+    specific_kvs[kOptionType] = String(
+        dialect_ == DatabaseDialect::POSTGRESQL ? kCharacterVarying : kString);
+    specific_kvs[kOptionName] = String(ddl::kDefaultReadLockModeOptionName);
+    specific_kvs[kOptionValue] =
+        String(default_schema_->options()->default_read_lock_mode().value());
+    rows.push_back(GetRowFromRowKVs(table, specific_kvs));
+  }
+
   table->SetContents(rows);
 }
 
@@ -999,14 +1022,29 @@ void InformationSchemaCatalog::FillTablesTable() {
 // Returns the spanner_type based on the dialect.
 googlesql::Value InformationSchemaCatalog::GetSpannerType(
     const Column* column) {
+  std::string type_string =
+      GetSpannerType(column->GetType(), column->declared_max_length())
+          .string_value();
   if (column->vector_length().has_value()) {
-    std::string type_string =
-        ColumnTypeToString(column->GetType(), column->declared_max_length());
-    absl::StrAppend(&type_string, "(vector_length=>",
-                    column->vector_length().value(), ")");
-    return String(type_string);
+    if (dialect_ == DatabaseDialect::POSTGRESQL) {
+      absl::StrAppend(&type_string, " vector length ",
+                      column->vector_length().value());
+    } else {
+      absl::StrAppend(&type_string, "(vector_length=>",
+                      column->vector_length().value(), ")");
+    }
   }
-  return GetSpannerType(column->GetType(), column->declared_max_length());
+  return String(type_string);
+}
+
+const char* InformationSchemaCatalog::IndexType(const Index* index) const {
+  if (index->is_vector_index()) {
+    return dialect_ == DatabaseDialect::POSTGRESQL ? kScaNNIndex : kVectorIndex;
+  }
+  if (index->is_search_index()) {
+    return kSearchIndex;
+  }
+  return kIndex;
 }
 
 googlesql::Value InformationSchemaCatalog::GetSpannerType(
@@ -1450,9 +1488,7 @@ void InformationSchemaCatalog::FillIndexesTable() {
           // index_name
           String(SDLObjectName::GetInSchemaName(index->Name())),
           // index_type
-          String(index->is_vector_index()   ? kVectorIndex
-                 : index->is_search_index() ? kSearchIndex
-                                            : kIndex),
+          String(IndexType(index)),
           // parent_table_name
           String(index->parent()
                      ? SDLObjectName::GetInSchemaName(index->parent()->Name())
@@ -1625,9 +1661,7 @@ void InformationSchemaCatalog::FillIndexColumnsTable() {
                         // index_name
                         String(SDLObjectName::GetInSchemaName(index->Name())),
                         // index_type
-                        String(index->is_vector_index()   ? kVectorIndex
-                               : index->is_search_index() ? kSearchIndex
-                                                          : kIndex),
+                        String(IndexType(index)),
                         // column_name
                         String(key_column->column()->Name()),
                         // ordinal_position
@@ -1708,7 +1742,7 @@ void InformationSchemaCatalog::FillIndexColumnsTable() {
             // index_name
             String(SDLObjectName::GetInSchemaName(index->Name())),
             // index_type
-            String(index->is_vector_index() ? kVectorIndex : kIndex),
+            String(IndexType(index)),
             // column_name
             String(column->Name()),
             // ordinal_position
@@ -2428,6 +2462,9 @@ void InformationSchemaCatalog::FillReferentialConstraintsTable() {
       absl::string_view delete_rule = kNoAction;
       if (foreign_key->on_delete_action() == ForeignKey::Action::kCascade) {
         delete_rule = kCascade;
+      } else if (foreign_key->on_delete_action() ==
+                 ForeignKey::Action::kSetNull) {
+        delete_rule = kSetNull;
       }
       rows.push_back({
           // constraint_catalog
@@ -2879,12 +2916,8 @@ void InformationSchemaCatalog::FillChangeStreamColumnsTable() {
       const std::string table_name = table_to_columns.first;
       const auto& [table_schema_part, table_name_part] =
           GetSchemaAndNameForInformationSchema(table_name);
-      const Table* tracking_table =
-          default_schema_->FindTableCaseSensitive(table_name);
-      const bool is_tracking_all_cols =
-          tracking_table->FindChangeStream(change_stream->Name());
       // Skip change streams tracking the entire table.
-      if (is_tracking_all_cols) {
+      if (change_stream->TracksWholeTable(table_name)) {
         continue;
       }
       for (const auto& column : table_to_columns.second) {
@@ -2922,11 +2955,22 @@ void InformationSchemaCatalog::FillChangeStreamOptionsTable() {
   auto change_stream_options =
       tables_by_name_.at(GetNameForDialect(kChangeStreamOptions)).get();
   std::vector<std::vector<googlesql::Value>> rows;
-  std::string string_type = (dialect_ == DatabaseDialect::POSTGRESQL)
-                                ? "character varying"
-                                : "STRING";
+  const bool is_pg = dialect_ == DatabaseDialect::POSTGRESQL;
+  const char* string_type = is_pg ? kCharacterVarying : kString;
+  const char* bool_type = is_pg ? kBoolean : kBool;
   for (const ChangeStream* change_stream : default_schema_->change_streams()) {
-    if (change_stream->retention_period().has_value()) {
+    for (const ddl::SetOption& option : change_stream->options()) {
+      // ChangeStream::options() only produces string and bool options.
+      std::string option_type;
+      std::string option_value;
+      if (option.has_bool_value()) {
+        option_type = bool_type;
+        option_value = option.bool_value() ? kTrue : kFalse;
+      } else {
+        ABSL_DCHECK(option.has_string_value()) << option.DebugString();
+        option_type = string_type;
+        option_value = option.string_value();
+      }
       rows.push_back({
           // change_stream_catalog
           DialectTableCatalog(),
@@ -2935,43 +2979,11 @@ void InformationSchemaCatalog::FillChangeStreamOptionsTable() {
           // change_stream_name
           String(change_stream->Name()),
           // option_name
-          String(kChangeStreamRetentionPeriodOptionName),
+          String(option.option_name()),
           // option_type
-          String(string_type),
+          String(option_type),
           // option_value
-          String(change_stream->retention_period().value()),
-      });
-    }
-    if (change_stream->value_capture_type().has_value()) {
-      rows.push_back({
-          // change_stream_catalog
-          DialectTableCatalog(),
-          // change_stream_schema
-          DialectDefaultSchema(),
-          // change_stream_name
-          String(change_stream->Name()),
-          // option_name
-          String(kChangeStreamValueCaptureTypeOptionName),
-          // option_type
-          String(string_type),
-          // option_value
-          String(change_stream->value_capture_type().value()),
-      });
-    }
-    if (change_stream->partition_mode().has_value()) {
-      rows.push_back({
-          // change_stream_catalog
-          DialectTableCatalog(),
-          // change_stream_schema
-          DialectDefaultSchema(),
-          // change_stream_name
-          String(change_stream->Name()),
-          // option_name
-          String(ddl::kChangeStreamPartitionModeOptionName),
-          // option_type
-          String(string_type),
-          // option_value
-          String(change_stream->partition_mode().value()),
+          String(option_value),
       });
     }
   }
@@ -3003,8 +3015,7 @@ void InformationSchemaCatalog::FillChangeStreamTablesTable() {
       // A change stream is tracking entire table if it is created for the table
       // without explicit columns.
       const bool is_tracking_all_cols =
-          default_schema_->FindTableCaseSensitive(table_name)
-              ->FindChangeStream(change_stream->Name());
+          change_stream->TracksWholeTable(table_name);
       rows.push_back({
           // change_stream_catalog
           DialectTableCatalog(),

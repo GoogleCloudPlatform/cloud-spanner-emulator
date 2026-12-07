@@ -92,6 +92,13 @@ static Query *transformCallStmt(ParseState *pstate,
 								CallStmt *stmt);
 static void transformLockingClause(ParseState *pstate, Query *qry,
 								   LockingClause *lc, bool pushedDown);
+/* SPANGRES BEGIN */
+static Query *parse_analyze_varparams_common(RawStmt *parseTree,
+											 const char *sourceText,
+											 Oid **paramTypes, int *numParams,
+											 QueryEnvironment *queryEnv,
+											 bool is_function_body);
+/* SPANGRES END */
 #ifdef RAW_EXPRESSION_COVERAGE_TEST
 static bool test_raw_expression_coverage(Node *node, void *context);
 #endif
@@ -153,34 +160,14 @@ parse_analyze_varparams(RawStmt *parseTree, const char *sourceText,
 						Oid **paramTypes, int *numParams,
 						QueryEnvironment *queryEnv)
 {
-	ParseState *pstate = make_parsestate(NULL);
-	Query	   *query;
-	JumbleState *jstate = NULL;
-
-	Assert(sourceText != NULL); /* required as of 8.4 */
-
-	pstate->p_sourcetext = sourceText;
-
-	setup_parse_variable_parameters(pstate, paramTypes, numParams);
-
-	pstate->p_queryEnv = queryEnv;
-
-	query = transformTopLevelStmt(pstate, parseTree);
-
-	/* make sure all is well with parameter types */
-	check_variable_parameters(pstate, query);
-
-	if (IsQueryIdEnabled())
-		jstate = JumbleQuery(query);
-
-	if (post_parse_analyze_hook)
-		(*post_parse_analyze_hook) (pstate, query, jstate);
-
-	free_parsestate(pstate);
-
-	pgstat_report_query_id(query->queryId, false);
-
-	return query;
+	/* SPANGRES BEGIN */
+	/*
+	 * Delegate to parse_analyze_varparams_common() so upstream edits to this
+	 * body produce a merge conflict on PG upgrades and apply to both paths.
+	 */
+	return parse_analyze_varparams_common(parseTree, sourceText, paramTypes,
+										  numParams, queryEnv, false);
+	/* SPANGRES END */
 }
 
 /*
@@ -244,6 +231,72 @@ parse_sub_analyze(Node *parseTree, ParseState *parentParseState,
 
 	return query;
 }
+
+/* SPANGRES BEGIN */
+/*
+ * parse_analyze_varparams_common
+ *
+ * Shared implementation for parse_analyze_varparams() and
+ * parse_analyze_function_body(). Factored out so upstream PG changes to
+ * parse_analyze_varparams() produce a merge conflict on upgrades and get
+ * applied to both entry points.
+ */
+static Query *
+parse_analyze_varparams_common(RawStmt *parseTree, const char *sourceText,
+							   Oid **paramTypes, int *numParams,
+							   QueryEnvironment *queryEnv,
+							   bool is_function_body)
+{
+	ParseState *pstate = make_parsestate(NULL);
+	Query	   *query;
+	JumbleState *jstate = NULL;
+
+	Assert(sourceText != NULL); /* required as of 8.4 */
+
+	pstate->p_sourcetext = sourceText;
+
+	setup_parse_variable_parameters(pstate, paramTypes, numParams);
+
+	pstate->p_queryEnv = queryEnv;
+
+	query = is_function_body
+		? CreateFunctionQuery(pstate,
+							  castNode(CreateFunctionStmt, parseTree->stmt),
+							  SQLlanguageId)
+		: transformTopLevelStmt(pstate, parseTree);
+
+	/* make sure all is well with parameter types */
+	check_variable_parameters(pstate, query);
+
+	if (IsQueryIdEnabled())
+		jstate = JumbleQuery(query);
+
+	if (post_parse_analyze_hook)
+		(*post_parse_analyze_hook) (pstate, query, jstate);
+
+	free_parsestate(pstate);
+
+	pgstat_report_query_id(query->queryId, false);
+
+	return query;
+}
+
+/*
+ * parse_analyze_function_body
+ *
+ * Entry point for analyzing a SQL function body in a CREATE FUNCTION
+ * statement via CreateFunctionQuery(), without exposing T_CreateFunctionStmt
+ * in the general transformStmt() query path.
+ */
+Query *
+parse_analyze_function_body(RawStmt *parseTree, const char *sourceText,
+							Oid **paramTypes, int *numParams,
+							QueryEnvironment *queryEnv)
+{
+	return parse_analyze_varparams_common(parseTree, sourceText, paramTypes,
+										  numParams, queryEnv, true);
+}
+/* SPANGRES END */
 
 /*
  * transformTopLevelStmt -
@@ -372,6 +425,12 @@ transformStmt(ParseState *pstate, Node *parseTree)
 			break;
 
 		case T_MergeStmt:
+			/* SPANGRES BEGIN */
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("statement type \"%s\" is not supported",
+							"MergeStmt")));
+			/* SPANGRES END */
 			result = transformMergeStmt(pstate, (MergeStmt *) parseTree);
 			break;
 
@@ -419,16 +478,6 @@ transformStmt(ParseState *pstate, Node *parseTree)
 			result = transformCallStmt(pstate,
 									   (CallStmt *) parseTree);
 			break;
-
-	/* SPANGRES BEGIN */
-		// PostgreSQL typically defers validation of CREATE FUNCTION statements to
-		// the execution phase, but Spangres validates early inside the analyzer
-		case T_CreateFunctionStmt:
-			result = CreateFunctionQuery(pstate,
-																	 (CreateFunctionStmt *) parseTree,
-																	 SQLlanguageId);
-			break;
-	/* SPANGRES END */
 
 		default:
 

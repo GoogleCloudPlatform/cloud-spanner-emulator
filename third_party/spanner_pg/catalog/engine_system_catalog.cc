@@ -320,7 +320,7 @@ EngineSystemCatalog::GetFunctionAndSignature(
       if (SignatureMatches(input_argument_types, *signature, &result_signature,
                            language_options)) {
         if (!signature->mapped_function()) {
-          if (signature->options().rewrite_options() &&
+          if (signature->options().rewrite_options().has_value() &&
               !signature->options().rewrite_options()->sql().empty()) {
             return FunctionAndSignature(function, *result_signature);
           }
@@ -1178,7 +1178,7 @@ bool EngineSystemCatalog::IsBuiltinSqlRewriteFunction(
   const googlesql::Function* builtin_function =
       spanner_function_map.at(function_name).get();
   for (const auto& signature : builtin_function->signatures()) {
-    if (!signature.options().rewrite_options() ||
+    if (!signature.options().rewrite_options().has_value() ||
         signature.options().rewrite_options()->sql().empty()) {
       return false;
     }

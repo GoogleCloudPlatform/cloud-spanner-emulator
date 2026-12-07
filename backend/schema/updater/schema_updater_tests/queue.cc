@@ -430,6 +430,8 @@ TEST_P(QueueSchemaUpdaterTest, AlterQueue_SetOptions) {
   const Queue* queue = schema->FindQueue("myqueue");
   ASSERT_NE(queue, nullptr);
   EXPECT_EQ(queue->options().size(), 3);
+  EXPECT_TRUE(queue->disable_delivery());
+  EXPECT_FALSE(queue->disable_send());
 
   // Clear an option with NULL.
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, UpdateSchema(schema.get(), {R"(
@@ -438,6 +440,16 @@ TEST_P(QueueSchemaUpdaterTest, AlterQueue_SetOptions) {
   queue = schema->FindQueue("myqueue");
   ASSERT_NE(queue, nullptr);
   EXPECT_EQ(queue->options().size(), 2);
+  EXPECT_FALSE(queue->disable_delivery());
+
+  // Enable disable_send and make sure the accessor reflects it.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, UpdateSchema(schema.get(), {R"(
+      ALTER QUEUE myqueue SET OPTIONS (disable_send = true)
+    )"}));
+  queue = schema->FindQueue("myqueue");
+  ASSERT_NE(queue, nullptr);
+  EXPECT_TRUE(queue->disable_send());
+  EXPECT_FALSE(queue->disable_delivery());
 
   // Invalid receive_mode fails.
   EXPECT_THAT(UpdateSchema(schema.get(), {R"(

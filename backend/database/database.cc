@@ -137,7 +137,7 @@ Database::CreateReadWriteTransaction(const ReadWriteOptions& options,
   return std::make_unique<ReadWriteTransaction>(
       options, retry_state, transaction_id_generator_.NextId(), clock_,
       storage_.get(), lock_manager_.get(), versioned_catalog_.get(),
-      action_manager_.get());
+      action_manager_.get(), query_engine_->queue_query_manager());
 }
 
 SchemaChangeContext Database::GetSchemaChangeContext() {

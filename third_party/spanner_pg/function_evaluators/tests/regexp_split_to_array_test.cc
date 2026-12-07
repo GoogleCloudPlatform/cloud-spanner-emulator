@@ -29,13 +29,20 @@
 // MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 //------------------------------------------------------------------------------
 
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "third_party/spanner_pg/function_evaluators/tests/test_base.h"
 #include "third_party/spanner_pg/interface/regexp_evaluators.h"
+#include "third_party/spanner_pg/shims/memory_context_pg_arena.h"
 
 namespace postgres_translator::function_evaluators {
 namespace {
@@ -180,6 +187,80 @@ TEST_F(RegexpSplitToArrayTest, ReturnsInvalidArgumentErrorWhenRegexIsInvalid) {
                                  "e", "g"),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("does not support the \"global\" option")));
+}
+
+TEST(RegexpSplitToArrayMemoryLimitTest,
+     RejectsTwoArgAndThreeArgWhenOutputVectorExceedsBudget) {
+  auto measure_total_reserved = [](auto invoke) -> absl::StatusOr<size_t> {
+    auto mgr = std::make_unique<FakeBoundedMemoryReservationManager>(10 << 20);
+    FakeBoundedMemoryReservationManager* mgr_ptr = mgr.get();
+    absl::StatusOr<std::unique_ptr<spangres::MemoryContextPGArena>> pg_arena =
+        spangres::MemoryContextPGArena::Init(std::move(mgr));
+    if (!pg_arena.ok()) {
+      return pg_arena.status();
+    }
+    auto result = invoke();
+    CleanupRegexCache();
+    if (!result.ok()) {
+      return result.status();
+    }
+    return mgr_ptr->reserved_bytes();
+  };
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const size_t two_arg_total, measure_total_reserved([] {
+                         return RegexpSplitToArray("a,b,c,d", ",");
+                       }));
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(
+            std::make_unique<FakeBoundedMemoryReservationManager>(
+                two_arg_total)));
+    EXPECT_THAT(RegexpSplitToArray("a,b,c,d", ","),
+                IsOkAndHolds(Pointee(ElementsAre("a", "b", "c", "d"))));
+    CleanupRegexCache();
+  }
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(
+            std::make_unique<FakeBoundedMemoryReservationManager>(
+                two_arg_total - 1)));
+    EXPECT_THAT(
+        RegexpSplitToArray("a,b,c,d", ","),
+        StatusIs(
+            absl::StatusCode::kResourceExhausted,
+            HasSubstr("Memory limit exceeded during regexp_split_to_array")));
+    CleanupRegexCache();
+  }
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const size_t three_arg_total, measure_total_reserved([] {
+                         return RegexpSplitToArray("aXbXcXd", "x", "i");
+                       }));
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(
+            std::make_unique<FakeBoundedMemoryReservationManager>(
+                three_arg_total - 1)));
+    EXPECT_THAT(
+        RegexpSplitToArray("aXbXcXd", "x", "i"),
+        StatusIs(
+            absl::StatusCode::kResourceExhausted,
+            HasSubstr("Memory limit exceeded during regexp_split_to_array")));
+    CleanupRegexCache();
+  }
+}
+
+TEST(RegexpSplitToArrayMemoryLimitTest,
+     HandlesEmptyInputUnderBoundedReservationManager) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+      spangres::MemoryContextPGArena::Init(
+          std::make_unique<FakeBoundedMemoryReservationManager>(1 << 20)));
+  EXPECT_THAT(RegexpSplitToArray("", "x"),
+              IsOkAndHolds(Pointee(ElementsAre(""))));
+  CleanupRegexCache();
 }
 }  // namespace
 }  // namespace postgres_translator::function_evaluators

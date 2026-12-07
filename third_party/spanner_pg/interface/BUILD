@@ -133,7 +133,6 @@ cc_library(
         "//third_party/spanner_pg/catalog:engine_system_catalog",
         "//third_party/spanner_pg/catalog:spangres_system_catalog",
         "//third_party/spanner_pg/catalog:spangres_user_catalog",
-        "//third_party/spanner_pg/catalog:type",
         "//third_party/spanner_pg/function_evaluators:pg_evaluators_implementations",  # buildcleaner: keep
         "//third_party/spanner_pg/shims:error_shim",
         "//third_party/spanner_pg/shims:memory_context_pg_arena",
@@ -141,6 +140,7 @@ cc_library(
         "//third_party/spanner_pg/shims:stub_memory_reservation_manager",
         "//third_party/spanner_pg/shims:timezone_helper",
         "//third_party/spanner_pg/src/backend:backend_with_shims",
+        "//third_party/spanner_pg/src/include",
         "//third_party/spanner_pg/transformer",
         "//third_party/spanner_pg/transformer:forward_transformer",
         "//third_party/spanner_pg/util:integral_types",
@@ -267,6 +267,7 @@ cc_library(
         "@com_google_absl//absl/time",
         "@com_google_googlesql//googlesql/base:logging",
         "@com_google_googlesql//googlesql/public:catalog",
+        "@com_google_googlesql//googlesql/public:type",
     ],
 )
 

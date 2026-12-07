@@ -117,10 +117,13 @@ absl::StatusOr<const SchemaNode*> SchemaGraphEditor::Clone(
 }
 
 absl::Status SchemaGraphEditor::DeleteNode(const SchemaNode* node) {
-  GOOGLESQL_RET_CHECK(edited_clones_.empty() && added_nodes_.empty())
+  GOOGLESQL_RET_CHECK(added_nodes_.empty())
       << "Graph already contains modifications. It must be canonicalized "
       << "before making further changes.";
   GOOGLESQL_RET_CHECK(IsOriginalNode(node));
+  const SchemaNode* clone = FindClone(node);
+  GOOGLESQL_RET_CHECK(clone == nullptr || !edited_clones_.contains(clone))
+      << "Node is already modified and cannot be marked for deletion.";
   deleted_nodes_.emplace_back(node);
   return absl::OkStatus();
 }
@@ -141,12 +144,14 @@ bool SchemaGraphEditor::IsOriginalNode(const SchemaNode* node) const {
 absl::StatusOr<std::unique_ptr<SchemaGraph>>
 SchemaGraphEditor::CanonicalizeGraph() {
   std::unique_ptr<SchemaGraph> cloned_graph = nullptr;
+  if (!edited_clones_.empty() || !added_nodes_.empty() ||
+      deleted_nodes_.empty()) {
+    GOOGLESQL_VLOG(2) << "Canonicalizing edits and additions";
+    GOOGLESQL_RETURN_IF_ERROR(CanonicalizeEdits());
+  }
   if (!deleted_nodes_.empty()) {
     GOOGLESQL_VLOG(2) << "Canonicalizing deletes";
     GOOGLESQL_RETURN_IF_ERROR(CanonicalizeDeletion());
-  } else {
-    GOOGLESQL_VLOG(2) << "Canonicalizing edits and additions";
-    GOOGLESQL_RETURN_IF_ERROR(CanonicalizeEdits());
   }
   // Set the edited nodes in the context so that nodes can check
   // if they were edited/cloned inside ValidateUpdate()/Validate().

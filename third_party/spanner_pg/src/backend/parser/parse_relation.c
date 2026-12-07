@@ -3437,8 +3437,13 @@ expandNSItemVars(ParseState *pstate, ParseNamespaceItem *nsitem,
 	// from the post-join results.
 	if (nsitem->p_rte->rtekind == RTE_JOIN) {
 		bool error;
-		result = ExpandNSItemVarsForJoinC(pstate->p_rtable, nsitem, sublevels_up,
-										  location, colnames, &error);
+		const ParseState *owner_pstate = pstate;
+		for (int i = 0; i < sublevels_up; ++i) {
+			owner_pstate = owner_pstate->parentParseState;
+		}
+		result = ExpandNSItemVarsForJoinC(owner_pstate->p_rtable, nsitem,
+										  sublevels_up, location, colnames,
+										  &error);
 		if (error) {
 			ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR),
 							errmsg("Failed to expand join vars")));
@@ -3449,13 +3454,17 @@ expandNSItemVars(ParseState *pstate, ParseNamespaceItem *nsitem,
 
 	// SPANGRES BEGIN
 	colindex = 0;
-	foreach(lc, nsitem->p_rte->eref->colnames)
+	foreach(lc, nsitem->p_names->colnames)
 	{
 		void	   *colnameval = (void *) lfirst(lc);
 		const char *colname = strVal(colnameval);
 		ParseNamespaceColumn *nscol = nsitem->p_nscolumns + colindex;
 
-		if (colname[0])
+		if (nscol->p_dontexpand)
+		{
+			/* skip */
+		}
+		else if (colname[0])
 		// SPANGRES END
 		{
 			Var		   *var;

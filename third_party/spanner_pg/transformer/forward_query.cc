@@ -78,6 +78,8 @@
 #include "third_party/spanner_pg/util/nodetag_to_string.h"
 #include "third_party/spanner_pg/util/pg_list_iterators.h"
 #include "third_party/spanner_pg/util/postgres.h"
+#include "third_party/spanner_pg/src/include/nodes/nodes.h"
+#include "third_party/spanner_pg/src/include/nodes/primnodes.h"
 #include "googlesql/base/ret_check.h"
 #include "googlesql/base/status_macros.h"
 
@@ -306,6 +308,24 @@ absl::Status ForwardTransformer::MapVarIndexToColumnForJoin(
     if (join_alias_var->type == T_CoalesceExpr) {
       ++var_index;
       continue;
+    }
+    // When JOIN ... USING merges binary-compatible columns or columns with
+    // different typmods (such as varchar(10) and varchar(20), or varchar and
+    // text), PostgreSQL's buildMergedJoinVar wraps the input Var in a
+    // RelabelType node in joinaliasvars. Unwrap no-op RelabelType nodes to
+    // resolve the underlying Var.
+    while (join_alias_var->type == T_RelabelType) {
+      RelabelType* relabel = PostgresCastNode(RelabelType, join_alias_var);
+      GOOGLESQL_ASSIGN_OR_RETURN(Oid source_type_oid,
+                       CheckedPgExprType(PostgresCastToNode(relabel->arg)));
+      GOOGLESQL_ASSIGN_OR_RETURN(const googlesql::Type* source_type,
+                       BuildGsqlType(source_type_oid));
+      GOOGLESQL_ASSIGN_OR_RETURN(const googlesql::Type* target_type,
+                       BuildGsqlType(relabel->resulttype));
+      if (!source_type->Equals(target_type)) {
+        return UnsupportedCastError(source_type_oid, relabel->resulttype);
+      }
+      join_alias_var = PostgresCastToNode(relabel->arg);
     }
     if (join_alias_var->type != T_Var) {
       return absl::UnimplementedError(
@@ -638,38 +658,41 @@ ForwardTransformer::BuildGsqlResolvedScanForFunctionCall(
   // We only support the Array 'unnest' proc: unnest(anyarray)->anyelement, not
   // the other variants (for record or range). UNNEST becomes an ArrayScan in
   // GoogleSQL.
+  absl::StatusOr<std::unique_ptr<googlesql::ResolvedArrayScan>> array_scan;
   if (func_expr->funcid == array_unnest_proc_oid) {
-    absl::StatusOr<std::unique_ptr<googlesql::ResolvedArrayScan>> array_scan =
+    array_scan =
         BuildGsqlResolvedArrayScan(*rte, rtindex, external_scope, output_scope);
-
-    if (array_scan.ok() &&
-        array_scan.value()->array_offset_column() != nullptr) {
-      // For `unnest with ordinality`, convert GoogleSQL's zero-based
-      //  offset to a one-based ordinal column as expected by postgres.
-      return ConvertZeroBasedOffsetToOneBasedOrdinal(
-          std::move(array_scan.value()), rtindex, output_scope);
-    }
-    return array_scan;
-  }
-  // Next check if the function call is a TVF. For now that's builtin TVFs or
-  // Change Streams, which is user defined and assigned a temporary oid in
-  // CatalogAdapter.
-  auto tvf_catalog_entry = catalog_adapter().GetTVFFromOid(func_expr->funcid);
-  if (tvf_catalog_entry.ok()) {
+  } else if (auto tvf_catalog_entry =
+                 catalog_adapter().GetTVFFromOid(func_expr->funcid);
+             tvf_catalog_entry.ok()) {
+    // Next check if the function call is a TVF. For now that's builtin TVFs or
+    // Change Streams, which is user defined and assigned a temporary oid in
+    // CatalogAdapter.
     return BuildGsqlResolvedTVFScan(*rte, rtindex, external_scope,
                                     *tvf_catalog_entry, output_scope);
-  }
-  // Any other set returning PostgreSQL function is transformed into a scalar
-  // GoogleSQL function wrapped in an unnest.
-  // BuildGsqlResolvedArrayScanForSetReturningFunction will look up the set
-  // returning PG function and corresponding scalar GoogleSQL function in the
-  // system catalog.
-  // https://www.postgresql.org/docs/current/xfunc-sql.html#XFUNC-SQL-FUNCTIONS-RETURNING-SET
-  if (IsSetReturningFunction(&func_expr->xpr)) {
-    return BuildGsqlResolvedArrayScanForSetReturningFunction(
+  } else if (IsSetReturningFunction(&func_expr->xpr)) {
+    // Any other set returning PostgreSQL function is transformed into a scalar
+    // GoogleSQL function wrapped in an unnest.
+    // BuildGsqlResolvedArrayScanForSetReturningFunction will look up the set
+    // returning PG function and corresponding scalar GoogleSQL function in the
+    // system catalog.
+    // https://www.postgresql.org/docs/current/xfunc-sql.html#XFUNC-SQL-FUNCTIONS-RETURNING-SET
+    array_scan = BuildGsqlResolvedArrayScanForSetReturningFunction(
         *rte, func_expr, rtindex, external_scope, output_scope);
+  } else {
+    return absl::InvalidArgumentError(
+        "Unsupported function call in FROM clause");
   }
-  return absl::InvalidArgumentError("Unsupported function call in FROM clause");
+
+  if (array_scan.ok() &&
+      (*array_scan)->array_offset_column() != nullptr) {
+    // For `unnest` or set-returning functions with ordinality, convert
+    // GoogleSQL's zero-based offset to a one-based ordinal column as expected
+    // by postgres.
+    return ConvertZeroBasedOffsetToOneBasedOrdinal(
+        *std::move(array_scan), rtindex, output_scope);
+  }
+  return array_scan;
 }
 
 absl::StatusOr<std::unique_ptr<googlesql::ResolvedProjectScan>>
@@ -964,25 +987,31 @@ ForwardTransformer::BuildGsqlResolvedJoinScan(
   if (IsA(join_expr.rarg, RangeTblRef)) {
     Index rtindex = PostgresConstCastNode(RangeTblRef, join_expr.rarg)->rtindex;
     RangeTblEntry* rte = rt_fetch(rtindex, &rtable);
-    if (rte->rtekind == RTE_FUNCTION) {
-      GOOGLESQL_RET_CHECK_GE(list_length(rte->functions), 1);
+    // Only single-function FuncExpr RTEs can be rewritten as an UNNEST or
+    // set-returning function scan here. Multi-function RTEs (such as
+    // UNNEST(a, b) or ROWS FROM) and non-FuncExpr RTEs (such as
+    // SQLValueFunction `current_date`) are left with `rhs_is_unnest_expr =
+    // false` so `BuildGsqlResolvedScanForFunctionCall` returns the appropriate
+    // user-facing error.
+    if (rte->rtekind == RTE_FUNCTION && list_length(rte->functions) == 1) {
       Node* expr_node =
           linitial_node(RangeTblFunction, rte->functions)->funcexpr;
-      GOOGLESQL_RET_CHECK(IsA(expr_node, FuncExpr));
-      FuncExpr* func_expr = PostgresCastNode(FuncExpr, expr_node);
-      GOOGLESQL_RET_CHECK_NE(func_expr, nullptr);
-      GOOGLESQL_ASSIGN_OR_RETURN(const Oid array_unnest_proc_oid,
-                       internal::GetArrayUnnestProcOid());
-      // Most set returning functions are converted to a scalar function wrapped
-      // in an UNNEST call when converted to GoogleSQL.
-      // e.g. jsonb_object_keys(jsonb) -> UNNEST(pg.jsonb_object_keys(jsonb)).
-      // The only exceptions are ones that are implemented as a TVF, for example
-      // jsonb_array_elements.
-      bool is_set_returning_rewrite =
-          IsSetReturningFunction(&func_expr->xpr) &&
-          !catalog_adapter().GetTVFFromOid(func_expr->funcid).ok();
-      rhs_is_unnest_expr = (func_expr->funcid == array_unnest_proc_oid) ||
-                           is_set_returning_rewrite;
+      if (IsA(expr_node, FuncExpr)) {
+        FuncExpr* func_expr = PostgresCastNode(FuncExpr, expr_node);
+        GOOGLESQL_RET_CHECK_NE(func_expr, nullptr);
+        GOOGLESQL_ASSIGN_OR_RETURN(const Oid array_unnest_proc_oid,
+                         internal::GetArrayUnnestProcOid());
+        // Most set returning functions are converted to a scalar function
+        // wrapped in an UNNEST call when converted to GoogleSQL.
+        // e.g. jsonb_object_keys(jsonb) -> UNNEST(pg.jsonb_object_keys(jsonb)).
+        // The only exceptions are ones that are implemented as a TVF, for
+        // example jsonb_array_elements.
+        bool is_set_returning_rewrite =
+            IsSetReturningFunction(&func_expr->xpr) &&
+            !catalog_adapter().GetTVFFromOid(func_expr->funcid).ok();
+        rhs_is_unnest_expr = (func_expr->funcid == array_unnest_proc_oid) ||
+                             is_set_returning_rewrite;
+      }
     }
   }
   std::unique_ptr<googlesql::ResolvedScan> result;
@@ -1749,6 +1778,8 @@ ForwardTransformer::BuildGsqlResolvedArrayScanForSetReturningFunction(
           function_and_signature.signature(), std::move(argument_list),
           googlesql::ResolvedFunctionCallBase::DEFAULT_ERROR_MODE);
 
+  GOOGLESQL_RET_CHECK_NE(rte.eref, nullptr);
+  GOOGLESQL_RET_CHECK_GE(list_length(rte.eref->colnames), 1);
   Node* column_name =
       internal::PostgresCastToNode(list_nth(rte.eref->colnames, 0));
   GOOGLESQL_RET_CHECK(IsA(column_name, String));
@@ -1766,6 +1797,29 @@ ForwardTransformer::BuildGsqlResolvedArrayScanForSetReturningFunction(
 
   googlesql::ResolvedColumnList output_column_list;
   output_column_list.emplace_back(array_element_column);
+
+  // Handle WITH ORDINALITY mapping to GSQL WITH OFFSET.
+  std::unique_ptr<googlesql::ResolvedColumnHolder> array_offset_column;
+  if (rte.funcordinality) {
+    GOOGLESQL_RET_CHECK_GE(list_length(rte.eref->colnames), 2);
+    Node* ordinality_column_name =
+        internal::PostgresCastToNode(list_nth(rte.eref->colnames, 1));
+    GOOGLESQL_RET_CHECK(IsA(ordinality_column_name, String));
+    std::string ordinality_column_name_str(strVal(ordinality_column_name));
+
+    GOOGLESQL_ASSIGN_OR_RETURN(const googlesql::ResolvedColumn ordinality_column,
+                     BuildNewGsqlResolvedColumn(
+                         rte.eref->aliasname, ordinality_column_name_str,
+                         googlesql::types::Int64Type(),
+                         /*annotation_map=*/nullptr));
+    output_scope->MapVarIndexToColumn({.varno = rtindex, .varattno = 2},
+                                      ordinality_column,
+                                      /*allow_override=*/true);
+    output_column_list.emplace_back(ordinality_column);
+    array_offset_column =
+        googlesql::MakeResolvedColumnHolder(ordinality_column);
+  }
+
   std::vector<std::unique_ptr<const googlesql::ResolvedExpr>> srf_expr_list;
   srf_expr_list.push_back(std::move(function_call));
   std::vector<googlesql::ResolvedColumn> element_column_list;
@@ -1773,12 +1827,11 @@ ForwardTransformer::BuildGsqlResolvedArrayScanForSetReturningFunction(
 
   // is_outer_scan only applies when joining an array (GoogleSQLism).
   const bool is_outer_scan = false;
-  // Note: input_scan and array_offset_column are intentionally left null
-  // since explicit joins are handled elsewhere. join_expr is null since
-  // explicit joins are handled elsewhere.
+  // Note: input_scan and join_expr are intentionally left null since explicit
+  // joins are handled elsewhere.
   return MakeResolvedArrayScan(
       output_column_list, /*input_scan=*/nullptr, std::move(srf_expr_list),
-      std::move(element_column_list), /*array_offset_column=*/nullptr,
+      std::move(element_column_list), std::move(array_offset_column),
       /*join_expr=*/nullptr, is_outer_scan,
       /*array_zip_mode=*/nullptr);
 }
@@ -2194,6 +2247,8 @@ ForwardTransformer::BuildGsqlSelectColumnsToPrecomputeBeforeAggregation(
           select_column_state->alias,
           select_column_state->resolved_expr->annotated_type());
 
+      select_column_state->pre_group_by_expr =
+          select_column_state->resolved_expr.get();
       transformer_info->select_list_columns_to_compute_before_aggregation()
           ->push_back(googlesql::MakeResolvedComputedColumn(
               pre_group_by_column,
@@ -2312,10 +2367,18 @@ absl::Status ForwardTransformer::BuildGsqlSelectColumnSecondPass(
     for (const std::unique_ptr<const googlesql::ResolvedComputedColumn>&
              resolved_computed_column :
          transformer_info->group_by_columns_to_compute()) {
+      // Compare the pre-GROUP BY expressions rather than the `$pre_groupby`
+      // ColumnRefs produced when HAVING or ORDER BY is present. Spangres
+      // intentionally diverges from GoogleSQL here because Spangres wants to
+      // support duplicate SELECT expressions in GROUP BY queries with HAVING
+      // or ORDER BY (e.g., "select key + 1 as col1, key + 1 as col2 from
+      // keyvalue group by 1 order by 1"), whereas GoogleSQL will return an
+      // error for these queries.
       GOOGLESQL_ASSIGN_OR_RETURN(bool is_same_expr,
                        googlesql::IsSameExpressionForGroupBy(
-                           select_column_state->resolved_expr.get(),
-                           resolved_computed_column->expr()));
+                           select_column_state->GetPreGroupByResolvedExpr(),
+                           transformer_info->GetGroupByColumnPreGroupByExpr(
+                               resolved_computed_column.get())));
       if (is_same_expr) {
         // We matched this SELECT list expression to a GROUP BY
         // expression.
@@ -2358,8 +2421,7 @@ absl::Status ForwardTransformer::BuildGsqlSelectColumnSecondPass(
   googlesql::ResolvedColumn select_column(
       column_id,
       catalog_adapter_->analyzer_options().id_string_pool()->Make(query_alias),
-      select_column_state->alias,
-      select_column_state->resolved_expr->annotated_type());
+      select_column_state->alias, resolved_expr->annotated_type());
   select_column_state->resolved_select_column = select_column;
 
   // Create the ResolvedComputedColumn using the Expr that was previously
@@ -2388,6 +2450,7 @@ absl::Status ForwardTransformer::BuildGsqlGroupByList(
                      CheckedPgExprType(PostgresCastToNode(entry->expr)));
 
     std::unique_ptr<const googlesql::ResolvedExpr> resolved_expr;
+    const googlesql::ResolvedExpr* pre_group_by_expr = nullptr;
     googlesql::ResolvedColumn group_by_column;
     if (target_entry_index.select_index != 0) {
       // This is a GROUP BY column and a SELECT column. Get the current state
@@ -2404,6 +2467,7 @@ absl::Status ForwardTransformer::BuildGsqlGroupByList(
           group_by_column,
           BuildGsqlGroupBySelectColumn(select_column_state, transformer_info));
 
+      pre_group_by_expr = select_column_state->pre_group_by_expr;
       // Take ownership of the old SELECT expr, which will be overridden by
       // the new GROUP BY expr and used to build the computed column.
       resolved_expr = std::move(select_column_state->resolved_expr);
@@ -2446,7 +2510,7 @@ absl::Status ForwardTransformer::BuildGsqlGroupByList(
     }
 
     transformer_info->AddGroupByComputedColumnIfNeeded(
-        group_by_column, std::move(resolved_expr));
+        group_by_column, std::move(resolved_expr), pre_group_by_expr);
   }
   return absl::OkStatus();
 }

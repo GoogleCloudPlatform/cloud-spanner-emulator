@@ -81,7 +81,7 @@ genrule(
         "errcodes.h",
     ],
     cmd = """\
-        $(location generate-errcodes.pl) \
+        perl $(location generate-errcodes.pl) \
             $(location errcodes.txt) > $(location errcodes.h)
     """,
     tools = [

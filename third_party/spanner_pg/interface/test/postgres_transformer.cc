@@ -42,6 +42,7 @@
 #include "googlesql/public/analyzer_options.h"
 #include "googlesql/public/analyzer_output.h"
 #include "googlesql/public/catalog.h"
+#include "googlesql/public/types/type_factory.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
@@ -94,6 +95,7 @@ ParseAndAnalyzeSQLString(
     const std::string& sql, googlesql::EnumerableCatalog* catalog,
     std::unique_ptr<EngineBuiltinFunctionCatalog> function_catalog,
     const googlesql::AnalyzerOptions& analyzer_options,
+    googlesql::TypeFactory* type_factory,
     std::vector<std::string>* analyze_query_trees,
     const uint64_t query_id
 ) {
@@ -106,6 +108,7 @@ ParseAndAnalyzeSQLString(
           catalog, std::move(function_catalog))
           .SetTranslationProgressOutput(&progress)
           .SetAnalyzerOptions(analyzer_options)
+          .SetTypeFactory(type_factory)
           .SetPGQueryCallback([analyze_query_trees,
                                query_id
   ](const Query* query) -> absl::Status {

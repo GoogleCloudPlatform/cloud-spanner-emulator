@@ -56,6 +56,7 @@ cc_library(
         "catalog",
     ],
     visibility = [
+        "//third_party/spanner_pg/interface:__pkg__",
         "//third_party/spanner_pg/transformer:__pkg__",
         "//third_party/spanner_pg/ddl:__pkg__",
         "//spanner/datatypes/common/jsonb:__pkg__",

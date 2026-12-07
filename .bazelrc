@@ -52,11 +52,6 @@ build --worker_max_instances=4  # Even if you have 16 CPUs, limit persistent wor
 build --worker_quit_after_build  # Clean up for Docker layers
 build --experimental_worker_memory_limit_mb=512
 
-# Use pre-built ProtoC from Ubuntu repositories to speed up Docker builds
-build --action_env=PROTOC=/usr/bin/protoc
-build --proto_compiler=@com_google_protobuf//:protoc
-build --incompatible_enable_proto_toolchain_resolution=false
-
 # =============================================================================
 # 4. WARNINGS & STRICTNESS (LEGACY/GOOGLESQL SUPPRESSION)
 # =============================================================================

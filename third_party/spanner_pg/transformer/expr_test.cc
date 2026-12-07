@@ -548,7 +548,8 @@ TEST_F(ExpressionTransformerTest, PgConstToGsqlLiteralWithLocation) {
   std::unique_ptr<CatalogAdapter> adapter = GetSpangresTestCatalogAdapter(
       analyzer_options, /*rqg_user_catalog=*/nullptr, {{42, 44}});
 
-  auto transformer = std::make_unique<ForwardTransformer>(std::move(adapter));
+  auto transformer =
+      std::make_unique<ForwardTransformer>(std::move(adapter), &type_factory_);
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<googlesql::ResolvedLiteral> gsql_literal,
                        transformer->BuildGsqlResolvedLiteral(*pg_const));
 
@@ -601,10 +602,11 @@ TEST_F(ValidMemoryContext, PgSubLinkToGsqlSubquery) {
   googlesql::AnalyzerOptions analyzer_options =
       GetSpangresTestAnalyzerOptions();
 
+  googlesql::TypeFactory type_factory;
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto sublink_pairs, SubLinkValuePairs());
   for (const auto& [pg_expr, gsql_expr] : sublink_pairs) {
     ForwardTransformer transformer(
-        GetSpangresTestCatalogAdapter(analyzer_options));
+        GetSpangresTestCatalogAdapter(analyzer_options), &type_factory);
     SubLink* pg_sublink = PostgresCastNode(SubLink, pg_expr);
     GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<googlesql::ResolvedExpr> gsql_subquery,
                          transformer.BuildGsqlResolvedSubqueryExpr(

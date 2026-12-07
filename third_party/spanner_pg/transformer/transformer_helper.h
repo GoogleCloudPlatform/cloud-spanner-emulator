@@ -159,6 +159,13 @@ struct TransformerGroupByAndAggregateInfo {
   std::vector<std::unique_ptr<const googlesql::ResolvedComputedColumn>>
       group_by_columns_to_compute;
 
+  // Map from a GROUP BY ResolvedComputedColumn to its pre-GROUP BY
+  // ResolvedExpr when the GROUP BY column was wrapped in a ResolvedColumnRef to
+  // a precomputed SELECT column. Not owned.
+  std::unordered_map<const googlesql::ResolvedComputedColumn*,
+                     const googlesql::ResolvedExpr*>
+      group_by_column_pre_group_by_expr_map;
+
   // Aggregate function calls that must be computed.
   // This is built up as expressions are resolved.  During expression
   // resolution, aggregate functions are moved into <aggregate_columns_> and
@@ -179,6 +186,7 @@ struct TransformerGroupByAndAggregateInfo {
     has_aggregation = false;
     aggregate_expr_map.clear();
     group_by_columns_to_compute.clear();
+    group_by_column_pre_group_by_expr_map.clear();
     aggregate_columns_to_compute.clear();
     group_by_map.clear();
     is_post_distinct = false;
@@ -213,6 +221,13 @@ struct SelectColumnTransformState {
     return nullptr;
   }
 
+  const googlesql::ResolvedExpr* GetPreGroupByResolvedExpr() const {
+    if (pre_group_by_expr != nullptr) {
+      return pre_group_by_expr;
+    }
+    return resolved_expr.get();
+  }
+
   // The PostgreSQL TargetEntry for this column. Not owned
   const TargetEntry* target_entry;
 
@@ -224,6 +239,12 @@ struct SelectColumnTransformState {
   // this <resolved_expr> will be transferred to that ResolvedComputedColumn
   // and <resolved_expr> will be set to NULL.
   std::unique_ptr<const googlesql::ResolvedExpr> resolved_expr;
+
+  // References the pre-GROUP BY ResolvedExpr for this SELECT list column when
+  // ownership of <resolved_expr> is transferred to
+  // <select_list_columns_to_compute_before_aggregation_>. Otherwise it is NULL.
+  // Not owned.
+  const googlesql::ResolvedExpr* pre_group_by_expr = nullptr;
 
   // References the related ResolvedComputedColumn for this SELECT list column,
   // if one is needed.  Otherwise it is NULL.  The referenced
@@ -331,9 +352,16 @@ class TransformerInfo {
   TransformerInfo& operator=(const TransformerInfo&) = delete;
 
   // Adds group by column <column>, which is computed from <expr>.
+  // <pre_group_by_expr>, if non-null, is the original expression before
+  // pre-aggregation projection.
   void AddGroupByComputedColumnIfNeeded(
       const googlesql::ResolvedColumn& column,
-      std::unique_ptr<const googlesql::ResolvedExpr> expr);
+      std::unique_ptr<const googlesql::ResolvedExpr> expr,
+      const googlesql::ResolvedExpr* pre_group_by_expr = nullptr);
+
+  // Returns the pre-GROUP BY ResolvedExpr for <group_by_column>.
+  const googlesql::ResolvedExpr* GetGroupByColumnPreGroupByExpr(
+      const googlesql::ResolvedComputedColumn* group_by_column) const;
 
   void AddAggregateComputedColumn(
       const Expr* aggregate_expr,

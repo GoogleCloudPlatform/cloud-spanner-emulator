@@ -233,7 +233,7 @@ class SpangresTranslator : public interfaces::SpangresTranslatorInterface {
       interfaces::TranslateParsedQueryParams& params,
       std::function<decltype(GetParserQueryOutput)> parser_output_getter,
       std::function<absl::Status(Query* query)> query_deparser_callback,
-      bool enable_rewrite);
+      bool enable_rewrite, bool is_function_body);
 
   static absl::StatusOr<int> FindMaxColumnID(
       const googlesql::ResolvedStatement& stmt);

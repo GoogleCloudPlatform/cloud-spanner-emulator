@@ -49,6 +49,12 @@ relation_open(Oid relationId, LOCKMODE lockmode)
 {
 	Relation	r;
 
+	/* SPANGRES BEGIN */
+	ereport(ERROR,
+			(errcode(ERRCODE_INTERNAL_ERROR),
+			 errmsg("Attempted unsupported relation cache lookup")));
+	/* SPANGRES END */
+
 	Assert(lockmode >= NoLock && lockmode < MAX_LOCKMODES);
 
 	/* Get the lock before trying to open the relcache entry */
@@ -89,6 +95,12 @@ Relation
 try_relation_open(Oid relationId, LOCKMODE lockmode)
 {
 	Relation	r;
+
+	/* SPANGRES BEGIN */
+	ereport(ERROR,
+			(errcode(ERRCODE_INTERNAL_ERROR),
+			 errmsg("Attempted unsupported relation cache lookup")));
+	/* SPANGRES END */
 
 	Assert(lockmode >= NoLock && lockmode < MAX_LOCKMODES);
 

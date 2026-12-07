@@ -3097,6 +3097,17 @@ make_nulltest_from_distinct(ParseState *pstate, A_Expr *distincta, Node *arg)
 		nt->nulltesttype = IS_NOT_NULL;
 	/* argisrow = false is correct whether or not arg is composite */
 	nt->argisrow = false;
+
+	// SPANGRES BEGIN
+	// Coerce non-row UNKNOWNOID types to TEXTOID as there is no way to
+	// resolve the type after this point and elsewhere the parser defaults
+	// to TEXTOID for UNKNOWNOID.
+	if (ShouldCoerceUnknownLiterals() && !nt->argisrow &&
+			exprType((Node *) nt->arg) == UNKNOWNOID)
+		nt->arg = (Expr *) coerce_to_common_type(
+			pstate, (Node *) nt->arg, TEXTOID, "NULLTEST");
+	// SPANGRES END
+
 	nt->location = distincta->location;
 	return (Node *) nt;
 }

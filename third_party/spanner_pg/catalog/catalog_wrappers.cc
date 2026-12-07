@@ -177,7 +177,7 @@ static absl::StatusOr<char*> GetAttributeNameCpp(const googlesql::Table& table,
                                                  AttrNumber attnum) {
   const int attribute_offset = attnum - 1;  // attnums are 1-indexed.
   GOOGLESQL_RET_CHECK_GE(attribute_offset, 0);
-  GOOGLESQL_RET_CHECK_LE(attribute_offset, table.NumColumns());
+  GOOGLESQL_RET_CHECK_LT(attribute_offset, table.NumColumns());
   const googlesql::Column* column = table.GetColumn(attribute_offset);
   return pstrdup(column->Name().c_str());
 }
@@ -407,7 +407,7 @@ static absl::StatusOr<List*> ExpandNSItemVarsForJoinCpp(
   List* result = NIL;
   int colindex = -1;
   for (String* colnameval :
-       StructList<String*>(nsitem->p_rte->eref->colnames)) {
+       StructList<String*>(nsitem->p_names->colnames)) {
     ++colindex;
     const char* colname = colnameval->sval;
 
@@ -427,6 +427,9 @@ static absl::StatusOr<List*> ExpandNSItemVarsForJoinCpp(
     // the GoogleSQL table corresponding to that relation is marked
     // IsPseudoColumn.
     ParseNamespaceColumn* nscol = nsitem->p_nscolumns + colindex;
+    if (nscol->p_dontexpand) {
+      continue;
+    }
     const googlesql::Table* table = nullptr;
     int varno = nscol->p_varno;
     int varattno = nscol->p_varattno;
@@ -487,6 +490,12 @@ static absl::StatusOr<std::vector<const FormData_pg_proc*>> BuildPgProcsFromUDF(
   // For now, we only need to support a single signature.
   GOOGLESQL_RET_CHECK_EQ(udf->NumSignatures(), 1);
   const googlesql::FunctionSignature* signature = udf->GetSignature(0);
+  // Guard against int16_t pronargs overflow and PG stack buffers sized to
+  // FUNC_MAX_ARGS (including pre-existing schemas created before DDL checks).
+  if (signature->arguments().size() > static_cast<size_t>(FUNC_MAX_ARGS)) {
+    return ::spangres::too_many_arguments::FunctionsCannotHaveMoreThanMaxArgs(
+        absl::StrCat(FUNC_MAX_ARGS));
+  }
 
   // Build a corresponding FormData_pg_proc for this signature, including space
   // for the variable-length args list. This lives in, is owned by, and has
@@ -593,6 +602,12 @@ static absl::StatusOr<std::vector<const FormData_pg_proc*>> BuildPgProcsFromTVF(
   // For now, we only need to support a single signature.
   GOOGLESQL_RET_CHECK_EQ(tvf->NumSignatures(), 1);
   const googlesql::FunctionSignature* signature = tvf->GetSignature(0);
+  // Guard against int16_t pronargs overflow and PG stack buffers sized to
+  // FUNC_MAX_ARGS (including pre-existing schemas created before DDL checks).
+  if (signature->arguments().size() > static_cast<size_t>(FUNC_MAX_ARGS)) {
+    return ::spangres::too_many_arguments::FunctionsCannotHaveMoreThanMaxArgs(
+        absl::StrCat(FUNC_MAX_ARGS));
+  }
 
   // Build a corresponding FormData_pg_proc for this signature, including space
   // for the variable-length args list. This lives in, is owned by, and has
@@ -711,7 +726,7 @@ static absl::Status GetProcsByNameFromUserCatalog(
   // Get each matching function and add it to our output.
   // For now, only look in the top-level catalog and only for TVFs.
   // TODO: Add support for nested catalogs.
-  const googlesql::TableValuedFunction* tvf;
+  const googlesql::TableValuedFunction* tvf = nullptr;
   absl::Status status = catalog->FindTableValuedFunction({func_name}, &tvf);
   // NotFound is fine, just swallow it. Any other error is unexpected.
   if (!absl::IsNotFound(status)) {
@@ -731,13 +746,17 @@ static absl::Status GetProcsByNameFromUserCatalog(
       found_procs.insert(found_procs.end(), new_procs.begin(), new_procs.end());
     }
   } else {
-    const googlesql::Function* udf;
+    const googlesql::Function* udf = nullptr;
     status = catalog->FindFunction(name_path, &udf);
     // NotFound is fine, just swallow it. Any other error is unexpected.
-    if (absl::IsNotFound(status) || !udf->IsScalar()) {
+    if (absl::IsNotFound(status)) {
       return absl::OkStatus();
-    } else if (!status.ok()) {
+    }
+    if (!status.ok()) {
       return status;
+    }
+    if (udf == nullptr || !udf->IsScalar()) {
+      return absl::OkStatus();
     }
     if (schema_name &&
         !adapter->GetOrGenerateOidFromNamespaceName(schema_name).ok()) {
@@ -1426,6 +1445,12 @@ extern "C" const FormData_pg_proc* GetProcByOid(Oid oid) {
   if (is_udf && !adapter_ptr->IsUDFProcStored(oid)) {
     auto procs = BuildPgProcsFromUDF(udf.value(), adapter_ptr, oid);
     if (!procs.ok() || procs.value().empty()) {
+      if (!procs.ok() && udf.value()->NumSignatures() == 1 &&
+          udf.value()->GetSignature(0)->arguments().size() >
+              static_cast<size_t>(FUNC_MAX_ARGS)) {
+        ereportTooManyArgumentsFunctionsCannotHaveMoreThanMaxArgs(
+            absl::StrCat(FUNC_MAX_ARGS).c_str());
+      }
       postgres_translator::ereport_helper(procs.status(),
                                           ERRCODE_INTERNAL_ERROR,
                                           "Failed to build proc from UDF");

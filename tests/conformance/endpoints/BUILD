@@ -39,6 +39,8 @@ cc_test(
         "@com_github_googleapis_google_cloud_cpp//:grpc_utils",
         "@com_github_googleapis_google_cloud_cpp//:spanner",
         "@com_github_grpc_grpc//:grpc++",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/time",
         "@com_google_googlesql//googlesql/base",
         "@com_google_googlesql//googlesql/base/testing:status_matchers",
         "@com_google_googletest//:gtest",

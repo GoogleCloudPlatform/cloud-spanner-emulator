@@ -1,3 +1,4 @@
+#!/bin/bash
 #
 # Copyright 2020 Google LLC
 #
@@ -14,7 +15,7 @@
 # limitations under the License.
 #
 
-#!/bin/bash
+[ -z "${BASH_VERSION:-}" ] && exec /bin/bash "$0" "$@"
 
 # Fail on any error.
 set -e
@@ -43,8 +44,8 @@ EMULATOR_VERSION="${CLOUD_SPANNER_EMULATOR_RELEASE_TAG}"
 echo "Building version " "${EMULATOR_VERSION}"
 
 # Create the Docker image that we want to include in the release.
-# It will be tagged with emulator:${USER}-${EMULATOR_VERSION} and sitting locally.
-IMAGE_LOCAL_TAG=emulator:${USER}-${EMULATOR_VERSION}
+# It will be tagged with emulator:${USER:-kokoro}-${EMULATOR_VERSION} and sitting locally.
+IMAGE_LOCAL_TAG=emulator:${USER:-kokoro}-${EMULATOR_VERSION}
 
 
 if [[ "${CLOUD_SPANNER_EMULATOR_MOCK_BUILD}" == true ]]; then

@@ -63,6 +63,14 @@ class DatabaseOptions : public SchemaNode {
 
   std::optional<int64_t> score_version() const { return score_version_; }
 
+  std::optional<std::string> default_transaction_isolation() const {
+    return default_transaction_isolation_;
+  }
+
+  std::optional<std::string> default_read_lock_mode() const {
+    return default_read_lock_mode_;
+  }
+
   // SchemaNode interface implementation.
   // ------------------------------------
   std::optional<SchemaNameInfo> GetSchemaNameInfo() const override {
@@ -117,6 +125,10 @@ class DatabaseOptions : public SchemaNode {
   std::optional<std::string> default_leader_;
   // Score version for the database.
   std::optional<int64_t> score_version_;
+  // Default transaction isolation for the database.
+  std::optional<std::string> default_transaction_isolation_;
+  // Default read lock mode for the database.
+  std::optional<std::string> default_read_lock_mode_;
 };
 }  // namespace backend
 }  // namespace emulator

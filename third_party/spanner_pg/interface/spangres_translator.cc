@@ -69,7 +69,6 @@
 #include "third_party/spanner_pg/catalog/engine_system_catalog.h"
 #include "third_party/spanner_pg/catalog/spangres_system_catalog.h"
 #include "third_party/spanner_pg/catalog/spangres_user_catalog.h"
-#include "third_party/spanner_pg/catalog/type.h"
 #include "third_party/spanner_pg/interface/memory_reservation_manager.h"
 #include "third_party/spanner_pg/interface/parser_interface.h"
 #include "third_party/spanner_pg/interface/parser_output.h"
@@ -84,6 +83,8 @@
 #include "third_party/spanner_pg/transformer/forward_transformer.h"
 #include "third_party/spanner_pg/transformer/transformer.h"
 #include "third_party/spanner_pg/util/postgres.h"
+#include "third_party/spanner_pg/src/include/nodes/pg_list.h"
+#include "third_party/spanner_pg/src/include/nodes/primnodes.h"
 #include "googlesql/base/ret_check.h"
 #include "googlesql/base/status_macros.h"
 
@@ -128,12 +129,16 @@ bool IsSimpleSrfInSelect(Query* pg_query) {
   // We are looking for -
   // 1. There is a single target SRF
   // 2. There is no FROM or JOIN clause.
-  // 3. The target SRF is a function call (FuncExpr) and not a table name.
+  // 3. The target SRF is a set-returning function call (FuncExpr with
+  //    funcretset) and not a table name or scalar expression wrapping an SRF.
   return
       pg_query->hasTargetSRFs && list_length(pg_query->targetList) == 1 &&
       pg_query->rtable == nullptr && pg_query->jointree != nullptr &&
       list_length(pg_query->jointree->fromlist) == 0 &&
-      IsA(linitial_node(TargetEntry, pg_query->targetList)->expr, FuncExpr);
+      IsA(linitial_node(TargetEntry, pg_query->targetList)->expr, FuncExpr) &&
+      internal::PostgresCastNode(
+          FuncExpr, linitial_node(TargetEntry, pg_query->targetList)->expr)
+          ->funcretset;
 }
 
 // Update the query if it's a simple scenario that isn't supported by the
@@ -185,6 +190,19 @@ absl::Status RewriteSimpleSrfInSelect(Query* pg_query) {
   var->location = func_expr->location;
   target_entry->expr = reinterpret_cast<Expr*>(var);
   return absl::OkStatus();
+}
+
+absl::StatusOr<RawStmt*> CastSingleNodeToRawStmt(List* parse_tree) {
+  GOOGLESQL_RET_CHECK(parse_tree != nullptr && IsA(parse_tree, List))
+      << "Expected List node for parse tree";
+  GOOGLESQL_RET_CHECK_EQ(list_length(parse_tree), 1)
+      << "Parse tree must contain exactly one element";
+  void* first_node = linitial(parse_tree);
+  GOOGLESQL_RET_CHECK(first_node != nullptr && IsA(first_node, RawStmt))
+      << "Expected RawStmt node in parse tree";
+  RawStmt* raw_stmt = static_cast<RawStmt*>(first_node);
+  GOOGLESQL_RET_CHECK_NE(raw_stmt->stmt, nullptr) << "RawStmt::stmt must not be null";
+  return raw_stmt;
 }
 
 // Rewrites ZetaSQL AST to move statement-level hints to the top-level query
@@ -364,14 +382,14 @@ absl::StatusOr<std::unique_ptr<googlesql::AnalyzerOutput>>
 SpangresTranslator::TranslateParsedTree(
     interfaces::TranslateParsedQueryParams& params,
     std::function<decltype(GetParserQueryOutput)> parser_output_getter,
-    std::function<absl::Status(Query* query)> query_deparser_callback =
-        nullptr,
-    bool enable_rewrite = true) {
+    std::function<absl::Status(Query* query)> query_deparser_callback = nullptr,
+    bool enable_rewrite = true, bool is_function_body = false) {
   interfaces::TranslationProgress* progress =
       params.translation_progress_output();
   if (progress != nullptr) {
     *progress = interfaces::TranslationProgress::NONE;
   }
+  GOOGLESQL_RET_CHECK_NE(params.type_factory(), nullptr) << "TypeFactory cannot be null";
 
   std::unique_ptr<interfaces::PGArena> arena;
   absl::StatusOr<interfaces::ParserOutput> parser_output(
@@ -382,7 +400,8 @@ SpangresTranslator::TranslateParsedTree(
         "SQL queries are limited to single statements");
   }
 
-  RawStmt* raw_stmt = linitial_node(RawStmt, parser_output->parse_tree());
+  GOOGLESQL_ASSIGN_OR_RETURN(RawStmt* raw_stmt,
+                   CastSingleNodeToRawStmt(parser_output->parse_tree()));
   if (IsA(raw_stmt->stmt, MergeStmt)) {
     return absl::UnimplementedError(
         "[ERROR] statement type \"MergeStmt\" is not supported");
@@ -421,9 +440,10 @@ SpangresTranslator::TranslateParsedTree(
                        params.googlesql_analyzer_options(),
                        parser_output->token_locations()));
 
-  raw_stmt = linitial_node(RawStmt, parser_output->parse_tree());
   std::vector<std::string> input_arguments;
-  if (IsA(raw_stmt->stmt, CreateFunctionStmt)) {
+  if (is_function_body) {
+    GOOGLESQL_RET_CHECK(IsA(raw_stmt->stmt, CreateFunctionStmt))
+        << "Expected CreateFunctionStmt in TranslateParsedFunctionBody";
     CreateFunctionStmt* create_function_stmt =
         internal::PostgresCastNode(CreateFunctionStmt, raw_stmt->stmt);
     params.function_name = create_function_stmt->funcname;
@@ -465,10 +485,16 @@ SpangresTranslator::TranslateParsedTree(
   // We need null-termination on the SQL expression, which absl::string_view
   // doesn't guarantee.
   std::string original_sql(params.sql_expression());
-  GOOGLESQL_ASSIGN_OR_RETURN(
-      Query * pg_query,
-      CheckedPgParseAnalyzeVarparams(raw_stmt, original_sql.c_str(),
-                                     &pg_param_types, &num_params));
+  Query* pg_query = nullptr;
+  if (is_function_body) {
+    GOOGLESQL_ASSIGN_OR_RETURN(pg_query, CheckedPgParseAnalyzeFunctionBody(
+                                   raw_stmt, original_sql.c_str(),
+                                   &pg_param_types, &num_params));
+  } else {
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        pg_query, CheckedPgParseAnalyzeVarparams(raw_stmt, original_sql.c_str(),
+                                                 &pg_param_types, &num_params));
+  }
   GOOGLESQL_RET_CHECK_NE(pg_query, nullptr) << "analyzed query not found";
 
   if (progress != nullptr) {
@@ -478,11 +504,9 @@ SpangresTranslator::TranslateParsedTree(
     GOOGLESQL_RETURN_IF_ERROR(params.pg_query_callback()(pg_query));
   }
 
-  bool is_create_function_stmt = IsA(raw_stmt->stmt, CreateFunctionStmt);
-
   // Perform a rewrite for simple SRF in SELECT cases.
   if (IsSimpleSrfInSelect(pg_query)) {
-    if (is_create_function_stmt) {
+    if (is_function_body) {
       return absl::UnimplementedError(
           "Set returning expressions in CREATE FUNCTION statements are not "
           "supported.");
@@ -491,8 +515,8 @@ SpangresTranslator::TranslateParsedTree(
   }
 
   auto transformer = std::make_unique<postgres_translator::ForwardTransformer>(
-      catalog_adapter_holder->ReleaseCatalogAdapter(), input_arguments,
-      is_create_function_stmt);
+      catalog_adapter_holder->ReleaseCatalogAdapter(), params.type_factory(),
+      input_arguments, is_function_body);
   GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<googlesql::ResolvedStatement> stmt,
                    transformer->BuildGsqlResolvedStatement(*pg_query));
 
@@ -501,7 +525,7 @@ SpangresTranslator::TranslateParsedTree(
     googlesql::Validator validator(
         params.googlesql_analyzer_options().language());
 
-    if (is_create_function_stmt) {
+    if (is_function_body) {
       GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<googlesql::ResolvedCreateFunctionStmt>
                            create_function_stmt,
                        WrapInResolvedCreateFunctionStmt(
@@ -542,7 +566,7 @@ SpangresTranslator::TranslateParsedTree(
   if (enable_rewrite) {
     // NOTE: Unnecessary to rewrite the expression for the extracted expression
     // in the create function statement.
-    if (!is_create_function_stmt) {
+    if (!is_function_body) {
       GOOGLESQL_RETURN_IF_ERROR(RewriteTranslatedTree(analyzer_output.get(), params));
     }
   }
@@ -556,9 +580,11 @@ absl::Status SpangresTranslator::RewriteTranslatedTree(
   analyzer_options.set_enabled_rewrites({
       googlesql::REWRITE_BUILTIN_FUNCTION_INLINER,
   });
+  GOOGLESQL_RET_CHECK_NE(params.type_factory(), nullptr) << "TypeFactory cannot be null";
   return googlesql::RewriteResolvedAst(
       analyzer_options, params.sql_expression(),
-      params.engine_provided_catalog(), GetTypeFactory(), *analyzer_output);
+      params.engine_provided_catalog(), params.type_factory(),
+      *analyzer_output);
 }
 
 absl::StatusOr<std::unique_ptr<googlesql::AnalyzerOutput>>
@@ -809,12 +835,13 @@ absl::StatusOr<List*> SpangresTranslator::WrapExpressionInSelect(
         absl::StrSplit(table_name.value(), '.');
     GOOGLESQL_RET_CHECK(split_name.size() <= 2);
     if (split_name.size() == 1) {
-      GOOGLESQL_ASSIGN_OR_RETURN(relation->relname, CheckedPgPstrdup(table_name->data()));
+      GOOGLESQL_ASSIGN_OR_RETURN(relation->relname,
+                       CheckedPgPstrdup(std::string(split_name[0]).c_str()));
     } else {
       GOOGLESQL_ASSIGN_OR_RETURN(relation->schemaname,
-                       CheckedPgPstrdup(split_name[0].data()));
+                       CheckedPgPstrdup(std::string(split_name[0]).c_str()));
       GOOGLESQL_ASSIGN_OR_RETURN(relation->relname,
-                       CheckedPgPstrdup(split_name[1].data()));
+                       CheckedPgPstrdup(std::string(split_name[1]).c_str()));
     }
     GOOGLESQL_ASSIGN_OR_RETURN(List * from_clause, CheckedPgLappend(nullptr, relation));
     RawStmt* raw_stmt =
@@ -887,8 +914,13 @@ SpangresTranslator::GetQueryParserOutput(
 
   GOOGLESQL_RETURN_IF_ERROR(parser_single_output.output().status());
   if (params.pg_raw_stmt_callback()) {
-    GOOGLESQL_RETURN_IF_ERROR(params.pg_raw_stmt_callback()(
-        linitial_node(RawStmt, parser_single_output.output()->parse_tree())));
+    List* parse_tree = parser_single_output.output()->parse_tree();
+    if (list_length(parse_tree) != 1) {
+      return absl::InvalidArgumentError(
+          "SQL queries are limited to single statements");
+    }
+    GOOGLESQL_ASSIGN_OR_RETURN(RawStmt* raw_stmt, CastSingleNodeToRawStmt(parse_tree));
+    GOOGLESQL_RETURN_IF_ERROR(params.pg_raw_stmt_callback()(raw_stmt));
   }
   return parser_single_output;
 }
@@ -971,7 +1003,8 @@ SpangresTranslator::TranslateParsedFunctionBody(
       std::unique_ptr<googlesql::AnalyzerOutput> analyzer_output,
       TranslateParsedTree(
           params, GetParserQueryOutput,
-          bind(query_deparser, &deparsed_query, std::placeholders::_1), true));
+          bind(query_deparser, &deparsed_query, std::placeholders::_1),
+          /*enable_rewrite=*/true, /*is_function_body=*/true));
 
   // pull the expression out of the select statement
   const googlesql::ResolvedQueryStmt* query =

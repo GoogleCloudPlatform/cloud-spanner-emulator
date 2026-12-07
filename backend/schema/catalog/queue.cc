@@ -20,12 +20,15 @@
 #include <string>
 
 #include "absl/status/status.h"
+#include "absl/strings/string_view.h"
 #include "backend/common/case.h"
 #include "backend/schema/catalog/column.h"
 #include "backend/schema/catalog/table.h"
+#include "backend/schema/ddl/operations.pb.h"
 #include "backend/schema/graph/schema_graph_editor.h"
 #include "backend/schema/graph/schema_node.h"
 #include "backend/schema/updater/schema_validation_context.h"
+#include "common/constants.h"
 #include "googlesql/base/status_macros.h"
 
 namespace google {
@@ -63,6 +66,23 @@ const KeyColumn* Queue::FindKeyColumn(const std::string& column_name) const {
     return nullptr;
   }
   return *it;
+}
+
+bool Queue::HasBoolOptionSet(absl::string_view option_name) const {
+  for (const ddl::SetOption& option : options_) {
+    if (option.option_name() == option_name) {
+      return option.has_bool_value() && option.bool_value();
+    }
+  }
+  return false;
+}
+
+bool Queue::disable_send() const {
+  return HasBoolOptionSet(kQueueDisableSendOption);
+}
+
+bool Queue::disable_delivery() const {
+  return HasBoolOptionSet(kQueueDisableDeliveryOption);
 }
 
 absl::Status Queue::Validate(SchemaValidationContext* context) const {

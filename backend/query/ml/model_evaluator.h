@@ -23,6 +23,7 @@
 #include "googlesql/public/json_value.h"
 #include "googlesql/public/value.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "backend/common/case.h"
 #include "backend/query/queryable_model.h"
@@ -49,6 +50,13 @@ class ModelEvaluator {
 
   // Returns the default LLM model for AI functions.
   static std::unique_ptr<QueryableModel> GetDefaultLlmModel();
+
+  // Returns the embedding of content for AI.EMBED_ARRAY as ARRAY<FLOAT32>.
+  // The local fake is deterministic and depends only on content and the
+  // requested output dimensionality.
+  static absl::StatusOr<googlesql::Value> Embed(
+      const googlesql::Model* model, absl::string_view content,
+      const googlesql::Value& model_params);
 };
 
 }  // namespace google::spanner::emulator::backend

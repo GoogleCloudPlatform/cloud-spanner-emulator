@@ -1,3 +1,4 @@
+#!/bin/bash
 #
 # Copyright 2020 Google LLC
 #
@@ -14,16 +15,16 @@
 # limitations under the License.
 #
 
-#!/bin/bash
+[ -z "${BASH_VERSION:-}" ] && exec /bin/bash "$0" "$@"
 base_SHA=80d7d869af1137a89e83f67f70155ba9d3c91214c5a0455da031cf352cb99f1f
 cpp_SHA=387ad401e141aa7cf81deb0edd35cee5229a5e89428a6fdf32d1f182daa749f1
 csharp_SHA=699796d9d635f7982f7e52be6a2c5a94f1e5d71fd730e4e4b1aa46b607bb0d43
-go_SHA=95713530657718a22d761ba342128d82c07ba7de0b069fdb1001018ab4921057
+go_SHA=e46d5469e289b9ccaf3d993c140bfbc17c33181f431feb14d80ea278b3a3b208
 java_SHA=2ca75bda723040c34ca4a109c23afd88d816977d45ba566dfaf5158786d44db2
 nodejs_SHA=514cd6cf58b8c27eac8e2b218f8a191ffa6eea5646d41a3189370d3497ae4495
-php_SHA=b3ecb57801813fca5beed4c25f5e93e0ae9014caf99f1d4be70ec325c0907d0f
-py_SHA=48ea303856f949d4543c3d0d574543bcd9f730cd38dd15b4ffa16542877a862c
-ruby_SHA=d62ea525bf7ee07079a434979e98b815f69665d19139ab6448f0ee8183d20c6e
+php_SHA=87e7d5bdbcec18824a21cd87b51e0f4771630ae4c38ee9476f3aade83fbfc707
+py_SHA=0bd619d2aa03011702242df6e933a50d5590d91b96785ef68d37b862aa4255df
+ruby_SHA=9ab5becc1f71b996d1adf4f37733e07d0d82fbf2a6bdee51a2f493037b42948e
 
 if [[ "$#" -eq 0 ]]; then
   echo "Running client library integration tests."
@@ -58,9 +59,14 @@ if [[ -n "${KOKORO_ARTIFACTS_DIR}" ]]; then
   # Switch to source root.
   SRC_DIR="${KOKORO_ARTIFACTS_DIR}/git/cloud-spanner-emulator"
   cd $SRC_DIR
-  # On kokoro, script runs inside a Docker container as root, so $HOME
-  # should point to the correct config.
-  GCLOUD_CONFIG_DIR=${HOME}/.config/gcloud
+  # On kokoro, script runs inside a Docker container as root, so place
+  # gcloud config under KOKORO_ARTIFACTS_DIR so sibling containers can mount it.
+  GCLOUD_CONFIG_DIR="${KOKORO_ARTIFACTS_DIR}/.config/gcloud"
+  mkdir -p "${GCLOUD_CONFIG_DIR}"
+  if [[ -d "${HOME}/.config/gcloud" ]]; then
+    cp -r "${HOME}/.config/gcloud/." "${GCLOUD_CONFIG_DIR}/"
+  fi
+  export CLOUDSDK_CONFIG="${GCLOUD_CONFIG_DIR}"
   OUTPUT_DIR="${KOKORO_ARTIFACTS_DIR}"
   # Create test log directory.
   LOG_DIR="${KOKORO_ARTIFACTS_DIR}/logs"
@@ -77,9 +83,28 @@ else
   # Create test log directory.
   LOG_DIR=$(mktemp -d)
 fi
+if [[ -n "${KOKORO_HOST_ROOT_DIR}" ]]; then
+  HOST_GCLOUD_CONFIG_DIR="${GCLOUD_CONFIG_DIR/#$KOKORO_ROOT_DIR/$KOKORO_HOST_ROOT_DIR}"
+  HOST_SRC_DIR="${SRC_DIR/#$KOKORO_ROOT_DIR/$KOKORO_HOST_ROOT_DIR}"
+  HOST_LOG_DIR="${LOG_DIR/#$KOKORO_ROOT_DIR/$KOKORO_HOST_ROOT_DIR}"
+else
+  HOST_GCLOUD_CONFIG_DIR="${GCLOUD_CONFIG_DIR}"
+  HOST_SRC_DIR="${SRC_DIR}"
+  HOST_LOG_DIR="${LOG_DIR}"
+fi
 echo "Placing results in: ${OUTPUT_DIR}"
 echo "Placing logs in: ${LOG_DIR}"
 echo "Using src directory: ${SRC_DIR}"
+
+cleanup() {
+  # Remove Bazel convenience symlinks created inside the bind-mounted /src
+  # directory. Kokoro on RBE rejects build outputs containing symlinks to
+  # absolute paths (e.g., /root/.cache/bazel/...).
+  if [[ -n "${SRC_DIR}" && -d "${SRC_DIR}" ]]; then
+    find "${SRC_DIR}" -maxdepth 1 -name 'bazel-*' -type l -delete || true
+  fi
+}
+trap cleanup EXIT
 
 readonly BASE_DOCKER_IMAGE=gcr.io/cloud-spanner-emulator-builder/build-base@sha256:${base_SHA}
 readonly CACHE_BUCKET="cloud-spanner-emulator-builder-bazel-cache"
@@ -100,9 +125,9 @@ container_id=$(docker create $DOCKER_ARGS \
     --env REMOTE_CACHE="${REMOTE_CACHE}" \
     --env KOKORO_ARTIFACTS_DIR="${KOKORO_ARTIFACTS_DIR}" \
     --env EMULATOR_SRC_DIR="/src" \
-    --volume "${GCLOUD_CONFIG_DIR}:/root/.config/gcloud" \
-    --volume "${SRC_DIR}:/src" \
-    --volume "${LOG_DIR}:/logs" \
+    --volume "${HOST_GCLOUD_CONFIG_DIR}:/root/.config/gcloud" \
+    --volume "${HOST_SRC_DIR}:/src" \
+    --volume "${HOST_LOG_DIR}:/logs" \
     --workdir "/src" \
     --entrypoint="/bin/bash" \
     --env PATH="$PATH:/usr/local/bin" \
@@ -148,9 +173,9 @@ for client in $CLIENT_INTEGRATION_TESTS
       --env CLIENT_INTEGRATION_TESTS="${client}" \
       --env EMULATOR_SRC_DIR="/src" \
       --env LD_LIBRARY_PATH="/src" \
-      --volume "${GCLOUD_CONFIG_DIR}:/root/.config/gcloud" \
-      --volume "${SRC_DIR}:/src" \
-      --volume "${LOG_DIR}:/logs" \
+      --volume "${HOST_GCLOUD_CONFIG_DIR}:/root/.config/gcloud" \
+      --volume "${HOST_SRC_DIR}:/src" \
+      --volume "${HOST_LOG_DIR}:/logs" \
       --workdir "/src" \
       --entrypoint="/bin/bash" \
       ${DOCKER_IMAGE} ${DOCKER_CMD_INTEGRATION_TESTS}

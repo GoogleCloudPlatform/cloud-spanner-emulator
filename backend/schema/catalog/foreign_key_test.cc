@@ -38,6 +38,10 @@ TEST(ForeignKeyTest, ActionNameCascade) {
   EXPECT_EQ(ForeignKey::ActionName(ForeignKey::Action::kCascade), "CASCADE");
 }
 
+TEST(ForeignKeyTest, ActionNameSetNull) {
+  EXPECT_EQ(ForeignKey::ActionName(ForeignKey::Action::kSetNull), "SET NULL");
+}
+
 TEST(ForeignKeyTest, ActionNameIncorrect) {
   EXPECT_EQ(ForeignKey::ActionName(static_cast<ForeignKey::Action>(10)), "");
 }

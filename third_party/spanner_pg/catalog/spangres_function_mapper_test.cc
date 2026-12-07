@@ -44,6 +44,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "absl/status/status.h"
 #include "absl/strings/str_join.h"
 #include "third_party/spanner_pg/catalog/builtin_function.h"
 #include "third_party/spanner_pg/catalog/engine_system_catalog.h"
@@ -55,6 +56,8 @@ namespace postgres_translator {
 namespace {
 
 using ::testing::Eq;
+using ::testing::HasSubstr;
+using ::googlesql_base::testing::StatusIs;
 
 const googlesql::Type* gsql_bool = googlesql::TypeFactory().get_bool();
 const googlesql::Type* gsql_double = googlesql::TypeFactory().get_double();
@@ -237,11 +240,123 @@ TEST_F(TestSpangresFunctionMapper, MapsMetaTypes) {
           }
           postgresql_name_paths: { name_path: "pg" name_path: "test" }
         }
+        signatures: {
+          return_type: { oid: 2283 }
+          arguments: {
+            type: { oid: 2277 }
+            cardinality: REQUIRED
+            named_argument_kind: POSITIONAL_ONLY
+          }
+          arguments: {
+            type: { oid: 2283 }
+            cardinality: REQUIRED
+            named_argument_kind: POSITIONAL_ONLY
+          }
+          postgresql_name_paths: { name_path: "pg" name_path: "test" }
+        }
+        signatures: {
+          return_type: { oid: 2277 }
+          arguments: {
+            type: { oid: 2277 }
+            cardinality: REQUIRED
+            named_argument_kind: POSITIONAL_ONLY
+          }
+          arguments: {
+            type: { oid: 2283 }
+            cardinality: REQUIRED
+            named_argument_kind: POSITIONAL_ONLY
+          }
+          postgresql_name_paths: { name_path: "pg" name_path: "test" }
+        }
         mode: AGGREGATE
       )pb",
       &fn));
 
-  GOOGLESQL_ASSERT_OK(mapper_->ToPostgresFunctionArguments(fn));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<PostgresFunctionArguments> result,
+                       mapper_->ToPostgresFunctionArguments(fn));
+  ASSERT_EQ(result.size(), 1);
+  ASSERT_EQ(result[0].signature_arguments().size(), 3);
+  EXPECT_EQ(result[0].signature_arguments()[0].signature().result_type().kind(),
+            googlesql::ARG_KIND_EXPR_FIXED);
+  EXPECT_EQ(result[0].signature_arguments()[0].signature().result_type().type(),
+            gsql_bool);
+  EXPECT_EQ(result[0].signature_arguments()[1].signature().result_type().kind(),
+            googlesql::ARG_KIND_EXPR_ANY_1);
+  EXPECT_EQ(result[0].signature_arguments()[1].signature().result_type().type(),
+            nullptr);
+  EXPECT_EQ(result[0].signature_arguments()[2].signature().result_type().kind(),
+            googlesql::ARG_KIND_EXPR_ARRAY_ANY_1);
+  EXPECT_EQ(result[0].signature_arguments()[2].signature().result_type().type(),
+            nullptr);
+}
+
+TEST_F(TestSpangresFunctionMapper, ReturnsErrorForUnknownReturnTypeOid) {
+  FunctionProto fn;
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        mapped_name_path: { name_path: "test" }
+        postgresql_name_paths: { name_path: "pg" name_path: "test" }
+        signatures: {
+          return_type: { oid: 999999 }
+          postgresql_name_paths: { name_path: "pg" name_path: "test" }
+        }
+        mode: SCALAR
+      )pb",
+      &fn));
+
+  EXPECT_THAT(mapper_->ToPostgresFunctionArguments(fn),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Type with OID 999999 not found")));
+}
+
+TEST_F(TestSpangresFunctionMapper, ReturnsErrorForAnyOidReturnType) {
+  FunctionProto fn;
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        mapped_name_path: { name_path: "test" }
+        postgresql_name_paths: { name_path: "pg" name_path: "test" }
+        signatures: {
+          return_type: { oid: 2276 }
+          arguments: {
+            type: { oid: 2276 }
+            cardinality: REQUIRED
+            named_argument_kind: POSITIONAL_ONLY
+          }
+          postgresql_name_paths: { name_path: "pg" name_path: "test" }
+        }
+        mode: SCALAR
+      )pb",
+      &fn));
+
+  EXPECT_THAT(mapper_->ToPostgresFunctionArguments(fn),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("ANYOID is not supported as a return type")));
+}
+
+TEST_F(TestSpangresFunctionMapper,
+       ReturnsErrorForUnmatchedPolymorphicReturnType) {
+  FunctionProto fn;
+  ASSERT_TRUE(google::protobuf::TextFormat::ParseFromString(
+      R"pb(
+        mapped_name_path: { name_path: "test" }
+        postgresql_name_paths: { name_path: "pg" name_path: "test" }
+        signatures: {
+          return_type: { oid: 2283 }
+          arguments: {
+            type: { oid: 20 }
+            cardinality: REQUIRED
+            named_argument_kind: POSITIONAL_ONLY
+          }
+          postgresql_name_paths: { name_path: "pg" name_path: "test" }
+        }
+        mode: SCALAR
+      )pb",
+      &fn));
+
+  EXPECT_THAT(mapper_->ToPostgresFunctionArguments(fn),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("Result type template must match an argument "
+                                 "type template")));
 }
 
 TEST_F(TestSpangresFunctionMapper, MapsFunctionWithMultipleSignatures) {

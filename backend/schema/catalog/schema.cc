@@ -265,9 +265,14 @@ const LocalityGroup* Schema::FindLocalityGroup(
 }
 
 ddl::ForeignKey::Action FindForeignKeyOnDeleteAction(const ForeignKey* fk) {
-  return fk->on_delete_action() == ForeignKey::Action::kCascade
-             ? ddl::ForeignKey::CASCADE
-             : ddl::ForeignKey::NO_ACTION;
+  switch (fk->on_delete_action()) {
+    case ForeignKey::Action::kCascade:
+      return ddl::ForeignKey::CASCADE;
+    case ForeignKey::Action::kSetNull:
+      return ddl::ForeignKey::SET_NULL;
+    default:
+      return ddl::ForeignKey::NO_ACTION;
+  }
 }
 
 void Schema::DumpIndex(const Index* index,
@@ -299,6 +304,67 @@ void Schema::DumpIndex(const Index* index,
   }
   for (const Column* null_filtered_column : index->null_filtered_columns()) {
     create_index.add_null_filtered_column(null_filtered_column->Name());
+  }
+}
+
+void Schema::DumpVectorIndex(
+    const Index* index, ddl::CreateVectorIndex& create_vector_index) const {
+  ABSL_CHECK_NE(index, nullptr);  // Crash OK
+  create_vector_index.set_index_name(index->Name());
+  create_vector_index.set_index_base_name(index->indexed_table()->Name());
+  for (const KeyColumn* key_column : index->key_columns()) {
+    ddl::KeyPartClause* key_part_clause = create_vector_index.add_key();
+    key_part_clause->set_key_name(key_column->column()->Name());
+  }
+  for (const Column* stored_column : index->stored_columns()) {
+    ddl::StoredColumnDefinition* stored_column_def =
+        create_vector_index.add_stored_column_definition();
+    stored_column_def->set_name(stored_column->Name());
+  }
+  for (const Column* null_filtered_column : index->null_filtered_columns()) {
+    create_vector_index.add_null_filtered_column(null_filtered_column->Name());
+  }
+
+  const ddl::VectorIndexOptionsProto& options = index->vector_index_options();
+  if (options.has_tree_depth()) {
+    ddl::SetOption* opt = create_vector_index.add_set_options();
+    opt->set_option_name(ddl::kVectorIndexTreeDepth);
+    opt->set_int64_value(options.tree_depth());
+  }
+  if (options.has_num_leaves()) {
+    ddl::SetOption* opt = create_vector_index.add_set_options();
+    opt->set_option_name(ddl::kVectorIndexNumberOfLeaves);
+    opt->set_int64_value(options.num_leaves());
+  }
+  if (options.has_num_branches()) {
+    ddl::SetOption* opt = create_vector_index.add_set_options();
+    opt->set_option_name(ddl::kVectorIndexNumberOfBranches);
+    opt->set_int64_value(options.num_branches());
+  }
+  if (options.has_distance_type()) {
+    ddl::SetOption* opt = create_vector_index.add_set_options();
+    opt->set_option_name(ddl::kVectorIndexDistanceType);
+    opt->set_string_value(options.distance_type());
+  }
+  if (options.has_leaf_scatter_factor()) {
+    ddl::SetOption* opt = create_vector_index.add_set_options();
+    opt->set_option_name(ddl::kVectorIndexLeafScatterFactor);
+    opt->set_int64_value(options.leaf_scatter_factor());
+  }
+  if (options.has_min_branch_splits()) {
+    ddl::SetOption* opt = create_vector_index.add_set_options();
+    opt->set_option_name(ddl::kVectorIndexMinBranchSplits);
+    opt->set_int64_value(options.min_branch_splits());
+  }
+  if (options.has_min_leaf_splits()) {
+    ddl::SetOption* opt = create_vector_index.add_set_options();
+    opt->set_option_name(ddl::kVectorIndexMinLeafSplits);
+    opt->set_int64_value(options.min_leaf_splits());
+  }
+  if (options.has_locality_group()) {
+    ddl::SetOption* opt = create_vector_index.add_set_options();
+    opt->set_option_name(ddl::kLocalityGroupOptionName);
+    opt->set_string_value(options.locality_group());
   }
 }
 
@@ -339,6 +405,9 @@ void DumpColumn(const Column* column, ddl::ColumnDefinition& column_def) {
   }
   if (column->hidden()) {
     column_def.set_hidden(true);
+  }
+  if (column->vector_length().has_value()) {
+    column_def.set_vector_length(*column->vector_length());
   }
   if (column->allows_commit_timestamp()) {
     ddl::SetOption* set_option = column_def.add_set_options();
@@ -436,46 +505,7 @@ void DumpChangeStream(const ChangeStream* change_stream,
         create_change_stream.mutable_for_clause();
     *for_clause = *change_stream->for_clause();
   }
-  if (change_stream->value_capture_type().has_value()) {
-    ddl::SetOption* set_option = create_change_stream.add_set_options();
-    set_option->set_option_name(ddl::kChangeStreamValueCaptureTypeOptionName);
-    set_option->set_string_value(*change_stream->value_capture_type());
-  }
-  if (change_stream->retention_period().has_value()) {
-    ddl::SetOption* set_option = create_change_stream.add_set_options();
-    set_option->set_option_name(ddl::kChangeStreamRetentionPeriodOptionName);
-    set_option->set_string_value(*change_stream->retention_period());
-  }
-  if (change_stream->exclude_insert().has_value()) {
-    ddl::SetOption* set_option = create_change_stream.add_set_options();
-    set_option->set_option_name(ddl::kChangeStreamExcludeInsertOptionName);
-    set_option->set_bool_value(*change_stream->exclude_insert());
-  }
-  if (change_stream->exclude_update().has_value()) {
-    ddl::SetOption* set_option = create_change_stream.add_set_options();
-    set_option->set_option_name(ddl::kChangeStreamExcludeUpdateOptionName);
-    set_option->set_bool_value(*change_stream->exclude_update());
-  }
-  if (change_stream->exclude_delete().has_value()) {
-    ddl::SetOption* set_option = create_change_stream.add_set_options();
-    set_option->set_option_name(ddl::kChangeStreamExcludeDeleteOptionName);
-    set_option->set_bool_value(*change_stream->exclude_delete());
-  }
-  if (change_stream->exclude_ttl_deletes().has_value()) {
-    ddl::SetOption* set_option = create_change_stream.add_set_options();
-    set_option->set_option_name(ddl::kChangeStreamExcludeTtlDeletesOptionName);
-    set_option->set_bool_value(*change_stream->exclude_ttl_deletes());
-  }
-  if (change_stream->allow_txn_exclusion().has_value()) {
-    ddl::SetOption* set_option = create_change_stream.add_set_options();
-    set_option->set_option_name(ddl::kChangeStreamAllowTxnExclusionOptionName);
-    set_option->set_bool_value(*change_stream->allow_txn_exclusion());
-  }
-  if (change_stream->partition_mode().has_value()) {
-    ddl::SetOption* set_option = create_change_stream.add_set_options();
-    set_option->set_option_name(ddl::kChangeStreamPartitionModeOptionName);
-    set_option->set_string_value(*change_stream->partition_mode());
-  }
+  *create_change_stream.mutable_set_options() = change_stream->options();
 }
 
 void DumpSequence(const Sequence* sequence,
@@ -694,7 +724,14 @@ ddl::DDLStatementList Schema::Dump() const {
 
   for (const auto& [unused_name, index] : index_map_) {
     if (!index->is_managed()) {
-      DumpIndex(index, *ddl_statements.add_statement()->mutable_create_index());
+      if (index->is_vector_index()) {
+        DumpVectorIndex(
+            index,
+            *ddl_statements.add_statement()->mutable_create_vector_index());
+      } else {
+        DumpIndex(index,
+                  *ddl_statements.add_statement()->mutable_create_index());
+      }
     }
   }
 

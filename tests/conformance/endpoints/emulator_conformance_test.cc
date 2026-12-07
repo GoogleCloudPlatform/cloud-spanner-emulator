@@ -22,6 +22,8 @@
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
 #include "tests/common/proto_matchers.h"
+#include "absl/strings/str_cat.h"
+#include "absl/time/time.h"
 #include "google/cloud/common_options.h"
 #include "google/cloud/grpc_options.h"
 #include "google/cloud/spanner/admin/instance_admin_client.h"
@@ -100,6 +102,14 @@ class EmulatorConformanceTestEnvironment : public testing::Environment {
     globals_->connection_options = std::move(connection_options);
     globals_->in_prod_env = false;
     SetConformanceTestGlobals(globals_.get());
+  }
+
+  void TearDown() override {
+    if (server_) {
+      server_->Shutdown(absl::Seconds(5));
+      server_.reset();
+    }
+    globals_.reset();
   }
 
  private:

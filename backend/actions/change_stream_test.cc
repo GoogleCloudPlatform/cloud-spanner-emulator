@@ -17,6 +17,7 @@
 #include "backend/actions/change_stream.h"
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <variant>
@@ -1295,6 +1296,69 @@ TEST_F(ChangeStreamTest, FloatValueAndTypes) {
   ASSERT_EQ(operation->values[17], googlesql::Value(String("")));
   // Verify is_system_transaction
   ASSERT_EQ(operation->values[18], googlesql::Value(Bool(false)));
+}
+
+TEST_F(ChangeStreamTest, NonFiniteFloatValueAndTypes) {
+  set_up_partition_token_for_change_stream_partition_table(float_change_stream_,
+                                                           store());
+  const float kFloatInf = std::numeric_limits<float>::infinity();
+  const float kFloatNegInf = -std::numeric_limits<float>::infinity();
+  const float kFloatNaN = std::numeric_limits<float>::quiet_NaN();
+  const double kDoubleInf = std::numeric_limits<double>::infinity();
+  const double kDoubleNegInf = -std::numeric_limits<double>::infinity();
+  const double kDoubleNaN = std::numeric_limits<double>::quiet_NaN();
+
+  std::vector<WriteOp> buffered_write_ops;
+  buffered_write_ops.push_back(
+      Insert(float_table_, Key({Int64(1)}), float_columns_,
+             {Int64(1), Float(kFloatInf), Double(kDoubleInf),
+              FloatArray({kFloatInf, kFloatNegInf, kFloatNaN}),
+              DoubleArray({kDoubleInf, kDoubleNegInf, kDoubleNaN})}));
+  buffered_write_ops.push_back(
+      Insert(float_table_, Key({Int64(2)}), float_columns_,
+             {Int64(2), Float(kFloatNegInf), Double(kDoubleNegInf),
+              FloatArray({kFloatNegInf, kFloatInf, kFloatNaN}),
+              DoubleArray({kDoubleNegInf, kDoubleInf, kDoubleNaN})}));
+  buffered_write_ops.push_back(
+      Insert(float_table_, Key({Int64(3)}), float_columns_,
+             {Int64(3), Float(kFloatNaN), Double(kDoubleNaN),
+              FloatArray({kFloatNaN, kFloatInf, kFloatNegInf}),
+              DoubleArray({kDoubleNaN, kDoubleInf, kDoubleNegInf})}));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<WriteOp> change_stream_write_ops,
+                       BuildChangeStreamWriteOps(
+                           float_schema_.get(), buffered_write_ops, store(), 1,
+                           /*exclude_txn_from_change_streams=*/false));
+
+  ASSERT_EQ(change_stream_write_ops.size(), 1);
+  WriteOp op = change_stream_write_ops[0];
+  ASSERT_EQ(TableOf(op), float_change_stream_->change_stream_data_table());
+  auto* operation = std::get_if<InsertOp>(&op);
+  ASSERT_NE(operation, nullptr);
+
+  googlesql::Value mod_keys = operation->values[10];
+  ASSERT_EQ(mod_keys.num_elements(), 3);
+  EXPECT_EQ(mod_keys.element(0),
+            googlesql::Value(String("{\"int64_col\":\"1\"}")));
+  EXPECT_EQ(mod_keys.element(1),
+            googlesql::Value(String("{\"int64_col\":\"2\"}")));
+  EXPECT_EQ(mod_keys.element(2),
+            googlesql::Value(String("{\"int64_col\":\"3\"}")));
+
+  googlesql::Value mod_new_values = operation->values[11];
+  ASSERT_EQ(mod_new_values.num_elements(), 3);
+  EXPECT_EQ(
+      mod_new_values.element(0),
+      googlesql::Value(String(
+          R"({"double_arr":["Infinity","-Infinity","NaN"],"double_col":"Infinity","float_arr":["Infinity","-Infinity","NaN"],"float_col":"Infinity"})")));
+  EXPECT_EQ(
+      mod_new_values.element(1),
+      googlesql::Value(String(
+          R"({"double_arr":["-Infinity","Infinity","NaN"],"double_col":"-Infinity","float_arr":["-Infinity","Infinity","NaN"],"float_col":"-Infinity"})")));
+  EXPECT_EQ(
+      mod_new_values.element(2),
+      googlesql::Value(String(
+          R"({"double_arr":["NaN","Infinity","-Infinity"],"double_col":"NaN","float_arr":["NaN","Infinity","-Infinity"],"float_col":"NaN"})")));
 }
 
 TEST_F(ChangeStreamTest, ProtoValueAndTypes) {

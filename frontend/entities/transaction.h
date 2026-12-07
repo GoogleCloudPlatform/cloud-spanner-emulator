@@ -158,6 +158,11 @@ class Transaction {
   // Returns the commit timestamp from the backend transaction.
   absl::StatusOr<absl::Time> GetCommitTimestamp() const;
 
+  // Returns the isolation level of the transaction.
+  spanner_api::TransactionOptions::IsolationLevel GetIsolationLevel() const {
+    return isolation_level_;
+  }
+
   bool IsClosed() const ABSL_LOCKS_EXCLUDED(mu_);
 
   // Returns true if the current transaction has already been committed.
@@ -292,6 +297,9 @@ class Transaction {
 
   // create timestamp
   absl::Time create_time_ ABSL_GUARDED_BY(mu_);
+
+  // Isolation level of the transaction.
+  spanner_api::TransactionOptions::IsolationLevel isolation_level_;
 };
 
 // Return true if the given transaction selector requires the transaction to be

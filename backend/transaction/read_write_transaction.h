@@ -35,6 +35,7 @@
 #include "backend/datamodel/key_range.h"
 #include "backend/locking/handle.h"
 #include "backend/locking/manager.h"
+#include "backend/query/queue/queue_query_manager.h"
 #include "backend/schema/catalog/schema.h"
 #include "backend/schema/catalog/table.h"
 #include "backend/schema/catalog/versioned_catalog.h"
@@ -84,7 +85,8 @@ class ReadWriteTransaction : public RowReader, public RowWriter {
                        TransactionID transaction_id, Clock* clock,
                        Storage* storage, LockManager* lock_manager,
                        const VersionedCatalog* const versioned_catalog,
-                       ActionManager* action_manager);
+                       ActionManager* action_manager,
+                       QueueQueryManager* queue_query_manager = nullptr);
 
   absl::Status Read(const ReadArg& read_arg,
                     std::unique_ptr<RowCursor>* cursor) override
@@ -160,6 +162,10 @@ class ReadWriteTransaction : public RowReader, public RowWriter {
   // Updates commit timestamp tracking to reflect currently buffered ops.
   void UpdateTrackedCommitTimestamps();
 
+  // Releases the message leases held on queue rows deleted by this
+  // transaction. Called once the buffered ops have been committed to storage.
+  void ReleaseLeasesOfDeletedQueueMessages() ABSL_EXCLUSIVE_LOCKS_REQUIRED(mu_);
+
   // Converts input non-delete MutationOp into ResolvedMutationOp after
   // validating that input table, columns and rows are valid schema objects.
   absl::StatusOr<ResolvedMutationOp> ResolveNonDeleteMutationOp(
@@ -203,6 +209,10 @@ class ReadWriteTransaction : public RowReader, public RowWriter {
   ActionManager* action_manager_;
   ActionRegistry* action_registry_;
   std::unique_ptr<ActionContext> action_context_;
+
+  // Queue message lease tracker of the database, or nullptr if the database
+  // does not track leases.
+  QueueQueryManager* queue_query_manager_;
 
   // The commit timestamp chosen for this transaction.
   absl::Time commit_timestamp_ ABSL_GUARDED_BY(mu_);

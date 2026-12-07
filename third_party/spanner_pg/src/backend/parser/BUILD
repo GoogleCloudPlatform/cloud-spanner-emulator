@@ -135,6 +135,7 @@ cc_test(
         "//third_party/spanner_pg/src/backend:backend_with_shims",
         "//third_party/spanner_pg/src/spangres:parser",
         "//third_party/spanner_pg/util:valid_memory_context_fixture",
+        "@com_google_absl//absl/cleanup",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
         "@com_google_googlesql//googlesql/base/testing:status_matchers",

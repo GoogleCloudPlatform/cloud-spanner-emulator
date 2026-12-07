@@ -37,6 +37,10 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "absl/hash/hash.h"
+#include "absl/log/check.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
 #include "third_party/spanner_pg/util/valid_memory_context_fixture.h"
 
 namespace postgres_translator::spangres::datatypes::common::jsonb {
@@ -45,6 +49,8 @@ namespace {
 using postgres_translator::spangres::datatypes::common::jsonb::PgJsonbValue;
 using postgres_translator::spangres::datatypes::common::jsonb::TreeNode;
 using ::postgres_translator::test::ValidMemoryContext;
+using ::testing::HasSubstr;
+using ::googlesql_base::testing::StatusIs;
 
 using JsonbValueTest = ValidMemoryContext;
 
@@ -790,6 +796,107 @@ TEST_F(JsonbValueTest, JsonbSetArrayValue) {
   EXPECT_THAT(jsonb.Serialize(), "[3, 5, 6]");
 }
 
+TEST_F(JsonbValueTest, CreateMemberIfNotExistsRejectsInvalidUtf8) {
+  constexpr absl::string_view kInvalidUtf8Error =
+      "invalid byte sequence for encoding \"UTF8\": 0xc3";
+  constexpr absl::string_view kNullByteError =
+      "invalid byte sequence for encoding \"UTF8\": 0x00";
+  std::vector<std::unique_ptr<TreeNode>> tree_nodes;
+  EXPECT_THAT(PgJsonbValue::Parse("\"\xc3\"", &tree_nodes),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("ill-formed UTF-8 byte")));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(PgJsonbValue jsonb,
+                       PgJsonbValue::Parse("{}", &tree_nodes));
+  EXPECT_THAT(jsonb.CreateMemberIfNotExists("\xc3"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr(kInvalidUtf8Error)));
+  EXPECT_FALSE(jsonb.HasMember("\xc3"));
+  EXPECT_THAT(
+      jsonb.CreateMemberIfNotExists(absl::string_view("a\0b", 3)),
+      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr(kNullByteError)));
+  EXPECT_FALSE(jsonb.HasMember(absl::string_view("a\0b", 3)));
+}
+
+TEST_F(JsonbValueTest, JsonbComparison) {
+  std::vector<std::unique_ptr<TreeNode>> tree_nodes;
+  auto parse = [&](absl::string_view s) {
+    absl::StatusOr<PgJsonbValue> parsed = PgJsonbValue::Parse(s, &tree_nodes);
+    ABSL_CHECK_OK(parsed);
+    return *parsed;
+  };
+
+  // Type comparison order: [] < Null < String < Number < Boolean < Array <
+  // Object.
+  EXPECT_LT(parse("[]"), parse("null"));
+  EXPECT_LT(parse("[]"), parse("[null]"));
+  EXPECT_LT(parse("null"), parse(R"("a")"));
+  EXPECT_LT(parse(R"("z")"), parse("1"));
+  EXPECT_LT(parse("999"), parse("false"));
+  EXPECT_LT(parse("true"), parse("[1]"));
+  EXPECT_LT(parse("[null]"), parse("[1]"));
+  EXPECT_LT(parse("[1,2]"), parse("{}"));
+
+  // Nested empty arrays: the empty-array < null rule only applies at the top
+  // level; inside an array, Null < Array so [null] < [[]].
+  EXPECT_LT(parse("[null]"), parse("[[]]"));
+
+  // Same type comparison.
+  EXPECT_EQ(parse(R"("a")"), parse(R"("a")"));
+  EXPECT_NE(parse(R"("a")"), parse(R"("b")"));
+  EXPECT_LT(parse(R"("a")"), parse(R"("b")"));
+
+  EXPECT_EQ(parse("1"), parse("1.0"));
+  EXPECT_EQ(parse("0"), parse("-0.0"));
+  EXPECT_EQ(parse("1e2"), parse("100"));
+  EXPECT_EQ(parse("1e-2"), parse("0.010"));
+  EXPECT_NE(parse("1"), parse("2"));
+  EXPECT_LT(parse("1"), parse("2"));
+
+  EXPECT_EQ(parse("false"), parse("false"));
+  EXPECT_NE(parse("false"), parse("true"));
+  EXPECT_LT(parse("false"), parse("true"));
+
+  EXPECT_EQ(parse("[0.00, 1.0000]"), parse("[0, 1.0]"));
+  EXPECT_LT(parse("[1, 2]"), parse("[1, 3]"));
+  EXPECT_LT(parse("[1, 2]"), parse("[1, 2, 3]"));
+
+  EXPECT_EQ(parse(R"({"a": 1.0, "b": 2})"), parse(R"({"b": 2.000, "a": 1})"));
+  EXPECT_EQ(parse(R"({"a": 1.0})"), parse(R"({"a": 1.0000})"));
+  EXPECT_NE(parse(R"({"a": 1})"), parse(R"({"a": 2})"));
+  EXPECT_LT(parse(R"({"a": 1})"), parse(R"({"a": 1.001})"));
+  EXPECT_LT(parse(R"({"a": 1.0000})"), parse(R"({"b": 1.01})"));
+  EXPECT_LT(parse(R"({"a": 1.00})"), parse(R"({"a": 1, "b": 1})"));
+}
+
+TEST_F(JsonbValueTest, JsonbHashing) {
+  std::vector<std::unique_ptr<TreeNode>> tree_nodes;
+  auto parse_and_hash = [&](absl::string_view s) {
+    absl::StatusOr<PgJsonbValue> parsed = PgJsonbValue::Parse(s, &tree_nodes);
+    ABSL_CHECK_OK(parsed);
+    return absl::HashOf(*parsed);
+  };
+
+  // Equal values have equal hashes.
+  EXPECT_EQ(parse_and_hash("1"), parse_and_hash("1.0"));
+  EXPECT_EQ(parse_and_hash("0"), parse_and_hash("-0.0"));
+  EXPECT_EQ(parse_and_hash("1e2"), parse_and_hash("100"));
+  EXPECT_EQ(parse_and_hash("1e-2"), parse_and_hash("0.010"));
+  EXPECT_EQ(parse_and_hash(R"("hello")"), parse_and_hash(R"("hello")"));
+  EXPECT_EQ(parse_and_hash("[1, 2, 3.0]"), parse_and_hash("[1, 2.0000, 3]"));
+  EXPECT_EQ(parse_and_hash(R"({"a": 1, "b": 2})"),
+            parse_and_hash(R"({"b": 2, "a": 1})"));
+
+  // Different values.
+  EXPECT_NE(parse_and_hash("1"), parse_and_hash("2"));
+  EXPECT_NE(parse_and_hash(R"("a")"), parse_and_hash(R"("b")"));
+  EXPECT_NE(parse_and_hash("[1, 2]"), parse_and_hash("[1, 2, 3]"));
+  EXPECT_NE(parse_and_hash(R"({"a": 1})"), parse_and_hash(R"({"a": 2})"));
+
+  // Different types.
+  EXPECT_NE(parse_and_hash("null"), parse_and_hash(R"("null")"));
+  EXPECT_NE(parse_and_hash("1"), parse_and_hash(R"("1")"));
+  EXPECT_NE(parse_and_hash("true"), parse_and_hash(R"("true")"));
+}
 }  // namespace
 }  // namespace postgres_translator::spangres::datatypes::common::jsonb
 

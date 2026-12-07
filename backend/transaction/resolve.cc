@@ -372,6 +372,9 @@ absl::Status ValidateNonDeleteMutationOp(const MutationOp& mutation_op,
                            (mutation_op.origin_is_dml &&
                             mutation_op.type == MutationOpType::kInsert))) {
     if (const Queue* queue = schema->FindQueue(mutation_op.table)) {
+      if (queue->disable_send()) {
+        return error::QueueSendDisabled(queue->Name());
+      }
       table = queue->backing_table();
     }
   }

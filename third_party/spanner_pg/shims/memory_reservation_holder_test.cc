@@ -45,6 +45,7 @@
 #include "third_party/spanner_pg/interface/memory_reservation_manager.h"
 #include "third_party/spanner_pg/postgres_includes/all.h"
 #include "third_party/spanner_pg/shims/error_shim.h"
+#include "third_party/spanner_pg/shims/fake_bounded_memory_reservation_manager.h"
 #include "third_party/spanner_pg/shims/memory_context_manager.h"
 #include "third_party/spanner_pg/shims/stub_memory_reservation_manager.h"
 #include "third_party/spanner_pg/src/spangres/memory_cc.h"
@@ -54,29 +55,6 @@ namespace postgres_translator {
 namespace {
 
 using ::googlesql_base::testing::StatusIs;
-
-class FakeMemoryReservationManager
-    : public interfaces::MemoryReservationManager {
- public:
-  explicit FakeMemoryReservationManager(int64_t available_memory)
-      : available_memory_(available_memory) {}
-
-  bool TryAdditionalReserve(size_t size) override {
-    if (reserved_memory_ + size <= available_memory_) {
-      reserved_memory_ += size;
-      return true;
-    } else {
-      reserved_memory_ = 0;
-      return false;
-    }
-  }
-
-  int64_t GetReservedBytes() const { return reserved_memory_; }
-
- private:
-  int64_t available_memory_;
-  int64_t reserved_memory_ = 0;
-};
 
 class TrackedMemoryReservationTest : public testing::Test {
  public:
@@ -107,30 +85,30 @@ TEST(MemoryReservationTest, SetsThreadLocal) {
 TEST_F(TrackedMemoryReservationTest, SimpleReservation) {
   // Create a reservation tracker with memory for first block plus allocator
   // overhead.
-  auto res_manager = std::make_unique<FakeMemoryReservationManager>(
-      kAllocatorOverhead + kBlockSize * 2);
+  auto res_manager = std::make_unique<FakeBoundedMemoryReservationManager>(
+      kAllocatorOverhead + kBlockSize * 2, /*reset_on_failure=*/true);
   auto res_holder = MemoryReservationHolder::Create(res_manager.get());
   GOOGLESQL_ASSERT_OK(res_holder);
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto memory_context,
                        MemoryContextManager::Init("TestMemoryContext"));
-  EXPECT_EQ(res_manager->GetReservedBytes(), kAllocatorOverhead);
+  EXPECT_EQ(res_manager->reserved_bytes(), kAllocatorOverhead);
 
   // Ensure we can allocate a few small pieces of memory. The first allocation
   // should fit into the existing 8k block, but the second should force a new
   // block to be allocated.
   void* mem_small = palloc(8);
   EXPECT_NE(mem_small, nullptr);
-  EXPECT_EQ(res_manager->GetReservedBytes(), kAllocatorOverhead);
+  EXPECT_EQ(res_manager->reserved_bytes(), kAllocatorOverhead);
   // Try a larger piece of memory that should require allocating a new block.
   // Note that the allocator already allocated one block of size kBlockSize,
   // so it's going to double its next allocation size.
   void* mem_large = palloc(kBlockSize);
   EXPECT_NE(mem_large, nullptr);
-  EXPECT_EQ(res_manager->GetReservedBytes(),
+  EXPECT_EQ(res_manager->reserved_bytes(),
             kAllocatorOverhead + kBlockSize * 2);
   // Free should work and have no effect on the reservation logic.
   pfree(mem_large);
-  EXPECT_EQ(res_manager->GetReservedBytes(),
+  EXPECT_EQ(res_manager->reserved_bytes(),
             kAllocatorOverhead + kBlockSize * 2);
   // Test cleanup to insure hermiticity.
   GOOGLESQL_ASSERT_OK(memory_context.Clear());
@@ -141,14 +119,14 @@ TEST_F(TrackedMemoryReservationTest, SimpleReservation) {
 TEST_F(TrackedMemoryReservationTest, RejectedReservation) {
   // Create a reservation tracker with memory for allocator overhead only. The
   // first Spangres request should try (and fail) to allocate an 8kiB block.
-  auto res_manager =
-      std::make_unique<FakeMemoryReservationManager>(kAllocatorOverhead);
+  auto res_manager = std::make_unique<FakeBoundedMemoryReservationManager>(
+      kAllocatorOverhead, /*reset_on_failure=*/true);
   auto res_holder = MemoryReservationHolder::Create(res_manager.get());
   GOOGLESQL_ASSERT_OK(res_holder);
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto memory_context,
                        MemoryContextManager::Init("TestMemoryContext"));
-  EXPECT_EQ(res_manager->GetReservedBytes(), kAllocatorOverhead);
+  EXPECT_EQ(res_manager->reserved_bytes(), kAllocatorOverhead);
   // This allocation should trigger a new block request and fail. The
   // rejection request revokes our full grant, reducing the reserved size to
   // 0. However, the subsequent error-reporting path triggers preparatory
@@ -158,11 +136,11 @@ TEST_F(TrackedMemoryReservationTest, RejectedReservation) {
   // requests an 8192-byte block. This fits exactly within our mock limit,
   // succeeding and leaving the reserved size at kAllocatorOverhead (8192).
   EXPECT_FALSE(CheckedPgPalloc(kBlockSize).ok());
-  EXPECT_EQ(res_manager->GetReservedBytes(), kAllocatorOverhead);
+  EXPECT_EQ(res_manager->reserved_bytes(), kAllocatorOverhead);
   // This allocation should trigger a new 100MB block request and fail. No new
   // grant is created.
   EXPECT_FALSE(CheckedPgPalloc(100 * 1024 * 1024).ok());
-  EXPECT_EQ(res_manager->GetReservedBytes(), 0);
+  EXPECT_EQ(res_manager->reserved_bytes(), 0);
   // Also try other allocation functions.
   EXPECT_FALSE(CheckedPgPalloc0(kBlockSize).ok());
   EXPECT_FALSE(CheckedPgPalloc0fast(kBlockSize).ok());
@@ -176,7 +154,7 @@ TEST_F(TrackedMemoryReservationTest, RejectedReservation) {
           .ok());
   EXPECT_FALSE(
       CheckedPgMemoryContextAllocHuge(CurrentMemoryContext, kBlockSize).ok());
-  EXPECT_EQ(res_manager->GetReservedBytes(), 0);
+  EXPECT_EQ(res_manager->reserved_bytes(), 0);
 
   // Test cleanup to insure hermiticity.
   GOOGLESQL_ASSERT_OK(memory_context.Clear());
@@ -188,21 +166,21 @@ TEST_F(TrackedMemoryReservationTest, RejectedReallocReservation) {
   // allocation only. The first small request should fit into the overhead block
   // and succeed. The second request (to realloc that block larger than fits in
   // the overhead) should try to allocate a new chunk and fail.
-  auto res_manager =
-      std::make_unique<FakeMemoryReservationManager>(kAllocatorOverhead);
+  auto res_manager = std::make_unique<FakeBoundedMemoryReservationManager>(
+      kAllocatorOverhead, /*reset_on_failure=*/true);
   auto res_holder = MemoryReservationHolder::Create(res_manager.get());
   GOOGLESQL_ASSERT_OK(res_holder);
 
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto memory_context,
                        MemoryContextManager::Init("TestMemoryContext"));
-  EXPECT_EQ(res_manager->GetReservedBytes(), kAllocatorOverhead);
+  EXPECT_EQ(res_manager->reserved_bytes(), kAllocatorOverhead);
   // This allocation should not trigger a new block request.
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(void* pointer, CheckedPgPalloc(1));
-  EXPECT_EQ(res_manager->GetReservedBytes(), kAllocatorOverhead);
+  EXPECT_EQ(res_manager->reserved_bytes(), kAllocatorOverhead);
   // This allocation should trigger a new block request and fail. No new
   // grant is created and the old one is revoked.
   EXPECT_FALSE(CheckedPgRepalloc(pointer, kBlockSize + kBlockSize).ok());
-  EXPECT_EQ(res_manager->GetReservedBytes(), 0);
+  EXPECT_EQ(res_manager->reserved_bytes(), 0);
 
   // Test cleanup to insure hermiticity.
   GOOGLESQL_ASSERT_OK(memory_context.Clear());
@@ -211,7 +189,8 @@ TEST_F(TrackedMemoryReservationTest, RejectedReallocReservation) {
 // Test that the PostgreSQL parser correctly uses spanner memory reservations.
 TEST_F(TrackedMemoryReservationTest, Parser) {
   // Create a reservation tracker with plenty of memory for parsing.
-  auto res_manager = std::make_unique<FakeMemoryReservationManager>(100 * 1024);
+  auto res_manager = std::make_unique<FakeBoundedMemoryReservationManager>(
+      100 * 1024, /*reset_on_failure=*/true);
   auto res_holder = MemoryReservationHolder::Create(res_manager.get());
   GOOGLESQL_ASSERT_OK(res_holder);
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto memory_context,
@@ -231,7 +210,7 @@ TEST_F(TrackedMemoryReservationTest, Parser) {
     std::string parse_tree_str =
         pretty_format_node_dump(nodeToString(parse_tree));
     int64_t new_mem =
-        res_manager->GetReservedBytes() - kAllocatorOverhead - memory_accum;
+        res_manager->reserved_bytes() - kAllocatorOverhead - memory_accum;
     GOOGLESQL_VLOG(1) << "Test case string:\n" << test_case;
     GOOGLESQL_VLOG(1) << "Parse tree:\n" << parse_tree_str;
     GOOGLESQL_VLOG(1) << "Additional memory used on this parse: " << new_mem;
@@ -239,7 +218,7 @@ TEST_F(TrackedMemoryReservationTest, Parser) {
   }
   // This test gets into the 2nd double-sizing chunk, thus uses 8+16kB of
   // user-space memory plus the overhead of the memory system.
-  EXPECT_EQ(res_manager->GetReservedBytes(),
+  EXPECT_EQ(res_manager->reserved_bytes(),
             ((8 + 16) * 1024) + kAllocatorOverhead);
 
   // Test cleanup to insure hermiticity.

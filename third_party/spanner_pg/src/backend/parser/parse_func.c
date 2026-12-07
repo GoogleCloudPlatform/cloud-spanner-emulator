@@ -1860,21 +1860,42 @@ func_get_detail(List *funcname,
 				elog(ERROR, "not enough default arguments");
 
 			// SPANGRES BEGIN
-			int			pronallargs;
+			int			pronallargs PG_USED_FOR_ASSERTS_ONLY;
 			Oid		   *p_argtypes;
 			char	  **p_argnames;
 			char	   *p_argmodes;
 
-			/* Default values are inserted by the planner. The analyzer only
+			/*
+			 * Default values are inserted by the planner. The analyzer only
 			 * needs the type OIDs for validating type consistency.
-			 * Construct a list of the default argument type OIDs instead. */
+			 * Construct a list of the default argument type OIDs instead.
+			 *
+			 * GetFunctionArgInfo returns pronallargs, which includes both
+			 * input arguments (FUNC_PARAM_IN) at the front of p_argtypes and
+			 * any output table columns (FUNC_PARAM_TABLE) after them for
+			 * multi-column TVFs (where p_argmodes is non-NULL). Because only
+			 * input arguments can have default values (specifically the last
+			 * pform->pronargdefaults of the pform->pronargs input arguments),
+			 * we index p_argtypes using pform->pronargs rather than
+			 * pronallargs.
+			 */
 			pronallargs = GetFunctionArgInfo(
 				best_candidate->oid, &p_argtypes, &p_argnames, &p_argmodes);
-			Assert(p_argmodes == NULL);
+			Assert(pronallargs >= pform->pronargs);
 			List *defaults = NIL;
 			for (int i = 0; i < pform->pronargdefaults; ++i) {
-				defaults = lappend_oid(
-					defaults, p_argtypes[pronallargs - pform->pronargdefaults + i]);
+				int arg_index = pform->pronargs - pform->pronargdefaults + i;
+				/*
+				 * p_argmodes is NULL when all parameters are input arguments
+				 * (e.g., built-in functions, scalar UDFs, and single-column
+				 * TVFs), and non-NULL when the function also has OUT or
+				 * FUNC_PARAM_TABLE output columns (e.g., multi-column TVFs
+				 * such as Queue Receive TVFs). In the non-NULL case, any
+				 * default argument must still be an input argument
+				 * (FUNC_PARAM_IN).
+				 */
+				Assert(p_argmodes == NULL || p_argmodes[arg_index] == FUNC_PARAM_IN);
+				defaults = lappend_oid(defaults, p_argtypes[arg_index]);
 			}
 			// SPANGRES END
 

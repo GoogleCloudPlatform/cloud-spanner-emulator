@@ -576,6 +576,9 @@ bool IsExpr(const Node& input) {
     case T_MinMaxExpr:
     case T_SQLValueFunction:
     case T_XmlExpr:
+    case T_JsonValueExpr:
+    case T_JsonConstructorExpr:
+    case T_JsonIsPredicate:
     case T_NullTest:
     case T_BooleanTest:
     case T_CoerceToDomain:

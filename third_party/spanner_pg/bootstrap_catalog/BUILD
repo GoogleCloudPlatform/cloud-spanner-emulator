@@ -169,16 +169,18 @@ genrule(
         set -e # Exit on error
 
         INCLUDE_PATH=third_party/spanner_pg/src/include
-        ENGINE_CATALOG_PATH=third_party/spanner_pg/bootstrap_catalog/spanner_pg_data
+        ENGINE_CATALOG_PATH=$$(mktemp -d)
+        trap 'rm -rf -- "$$ENGINE_CATALOG_PATH"' EXIT
 
-        # Copies generated files into the engine catalog path
-        cp $(location //third_party/spanner_pg/codegen:pg_aggregate.dat) $$ENGINE_CATALOG_PATH
-        cp $(location //third_party/spanner_pg/codegen:pg_proc.dat) $$ENGINE_CATALOG_PATH
+        # Stages catalog data files in a temporary directory
+        cp -f $(execpaths :spanner_pg_datfiles) "$$ENGINE_CATALOG_PATH/"
+        cp -f $(execpath //third_party/spanner_pg/codegen:pg_aggregate.dat) "$$ENGINE_CATALOG_PATH/"
+        cp -f $(execpath //third_party/spanner_pg/codegen:pg_proc.dat) "$$ENGINE_CATALOG_PATH/"
 
-        $(location gen_catalog_info.pl) \
-            -output /tmp \
+        perl $(execpath gen_catalog_info.pl) \
+            --output="$(RULEDIR)" \
             --include-path=$$INCLUDE_PATH \
-            --engine-catalog-path=$$ENGINE_CATALOG_PATH \
+            --engine-catalog-path="$$ENGINE_CATALOG_PATH" \
             third_party/spanner_pg/src/include/catalog/pg_proc.h \
             third_party/spanner_pg/src/include/catalog/pg_type.h \
             third_party/spanner_pg/src/include/catalog/pg_attribute.h \
@@ -242,10 +244,6 @@ genrule(
             third_party/spanner_pg/src/include/catalog/pg_publication_rel.h \
             third_party/spanner_pg/src/include/catalog/pg_subscription.h \
             third_party/spanner_pg/src/include/catalog/pg_subscription_rel.h
-
-        mv /tmp/bootstrap_catalog_info.h $(location bootstrap_catalog_info.h)
-        mv /tmp/bootstrap_catalog_info.c $(location bootstrap_catalog_info.c)
-        mv /tmp/bootstrap_catalog_textproto.h $(location bootstrap_catalog_textproto.h)
     """,
     tools = ["gen_catalog_info.pl"],
 )

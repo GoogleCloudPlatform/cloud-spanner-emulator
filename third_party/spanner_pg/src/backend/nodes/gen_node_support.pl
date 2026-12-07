@@ -1110,9 +1110,11 @@ _read${n}(void)
 			{
 				print $off
 				  "\tWRITE_${tt}_ARRAY($f, list_length(node->$array_size_field));\n";
+				# SPANGRES BEGIN
 				print $rff
-				  "\tREAD_${tt}_ARRAY($f, list_length(local_node->$array_size_field));\n"
+				  "\tREAD_${tt}_ARRAY($f, checked_list_length(local_node->$array_size_field));\n"
 				  unless $no_read;
+				# SPANGRES END
 			}
 			else
 			{
@@ -1180,9 +1182,11 @@ _read${n}(void)
 			{
 				print $off
 				  "\tWRITE_NODE_ARRAY($f, list_length(node->$array_size_field));\n";
+				# SPANGRES BEGIN
 				print $rff
-				  "\tREAD_NODE_ARRAY($f, list_length(local_node->$array_size_field));\n"
+				  "\tREAD_NODE_ARRAY($f, checked_list_length(local_node->$array_size_field));\n"
 				  unless $no_read;
+				# SPANGRES END
 			}
 			else
 			{
@@ -1206,9 +1210,13 @@ _read${n}(void)
 		/* Lookup CustomScanMethods by CustomName */
 		char	   *custom_name;
 		const CustomScanMethods *methods;
-		token = pg_strtok(&length); /* skip methods: */
-		token = pg_strtok(&length); /* CustomName */
+		/* SPANGRES BEGIN */
+		token = pg_strtok_or_error(&length); /* skip methods: */
+		token = pg_strtok_or_error(&length); /* CustomName */
 		custom_name = nullable_string(token, length);
+		if (custom_name == NULL)
+			elog(ERROR, "custom_name has to be supplied");
+		/* SPANGRES END */
 		methods = GetCustomScanMethods(custom_name, false);
 		local_node->methods = methods;
 	}

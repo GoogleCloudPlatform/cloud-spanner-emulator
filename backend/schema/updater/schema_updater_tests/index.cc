@@ -29,7 +29,9 @@
 #include "tests/common/proto_matchers.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_join.h"
 #include "absl/strings/substitute.h"
 #include "absl/types/span.h"
 #include "backend/schema/catalog/schema.h"
@@ -2620,6 +2622,495 @@ TEST_P(SchemaUpdaterTest, AlterVectorIndex) {
       ALTER VECTOR INDEX VI REBUILD
     )sql"}));
   EXPECT_EQ(new_schema->FindIndex("VI")->stored_columns().size(), 0);
+}
+
+TEST_P(SchemaUpdaterTest, CreateVectorIndexBasicPg) {
+  if (GetParam() != POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const Schema> schema,
+                       CreateSchema({R"sql(CREATE LOCALITY GROUP lg)sql",
+                                     R"sql(
+        CREATE TABLE t (
+          id bigint PRIMARY KEY,
+          v varchar,
+          emb1 real[] vector length 128,
+          emb2 double precision[] vector length 128 NOT NULL
+        )
+      )sql",
+                                     R"sql(
+        CREATE INDEX vi1 ON t USING ScaNN (emb1)
+          INCLUDE (v)
+          WITH (tree_depth = 2, num_leaves = 100, distance_type = 'cosine')
+          LOCALITY GROUP lg
+          WHERE emb1 IS NOT NULL
+      )sql",
+                                     R"sql(
+        CREATE INDEX vi2 ON t USING ScaNN (emb2)
+          WITH (
+            tree_depth = 3,
+            num_branches = 10,
+            num_leaves = 100,
+            distance_type = 'dot_product'
+          )
+      )sql"},
+                                    /*proto_descriptor_bytes=*/"",
+                                    /*dialect=*/POSTGRESQL,
+                                    /*use_gsql_to_pg_translation=*/false));
+
+  const Table* table = schema->FindTable("t");
+  ASSERT_NE(table, nullptr);
+  const Column* emb1 = table->FindColumn("emb1");
+  ASSERT_NE(emb1, nullptr);
+  EXPECT_TRUE(emb1->has_vector_length());
+  EXPECT_EQ(emb1->vector_length(), 128);
+  const Column* emb2 = table->FindColumn("emb2");
+  ASSERT_NE(emb2, nullptr);
+  EXPECT_TRUE(emb2->has_vector_length());
+  EXPECT_EQ(emb2->vector_length(), 128);
+
+  const Index* vi1 = schema->FindIndex("vi1");
+  ASSERT_NE(vi1, nullptr);
+  EXPECT_TRUE(vi1->is_vector_index());
+  EXPECT_EQ(vi1->indexed_table(), table);
+  EXPECT_EQ(vi1->key_columns().size(), 1);
+  EXPECT_EQ(vi1->key_columns()[0]->column()->Name(), "emb1");
+  EXPECT_EQ(vi1->stored_columns().size(), 1);
+  EXPECT_EQ(vi1->stored_columns()[0]->Name(), "v");
+  EXPECT_EQ(vi1->null_filtered_columns().size(), 1);
+  EXPECT_EQ(vi1->null_filtered_columns()[0]->Name(), "emb1");
+  EXPECT_EQ(vi1->vector_index_options().tree_depth(), 2);
+  EXPECT_EQ(vi1->vector_index_options().num_leaves(), 100);
+  EXPECT_EQ(vi1->vector_index_options().distance_type(), "COSINE");
+  EXPECT_EQ(vi1->vector_index_options().locality_group(), "lg");
+  ASSERT_NE(vi1->locality_group(), nullptr);
+  EXPECT_EQ(vi1->locality_group()->Name(), "lg");
+  EXPECT_EQ(vi1->locality_group()->use_count(), 1);
+
+  const Index* vi2 = schema->FindIndex("vi2");
+  ASSERT_NE(vi2, nullptr);
+  EXPECT_TRUE(vi2->is_vector_index());
+  EXPECT_EQ(vi2->vector_index_options().tree_depth(), 3);
+  EXPECT_EQ(vi2->vector_index_options().num_branches(), 10);
+  EXPECT_EQ(vi2->vector_index_options().num_leaves(), 100);
+  EXPECT_EQ(vi2->vector_index_options().distance_type(), "DOT_PRODUCT");
+  EXPECT_EQ(vi2->locality_group(), nullptr);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> ddl_statements,
+                       PrintDDLStatements(schema.get()));
+  std::string joined_ddl = absl::StrJoin(ddl_statements, "\n");
+  EXPECT_THAT(joined_ddl, testing::HasSubstr("real[] VECTOR LENGTH 128"));
+  EXPECT_THAT(joined_ddl,
+              testing::HasSubstr("double precision[] VECTOR LENGTH 128"));
+  EXPECT_THAT(joined_ddl,
+              testing::HasSubstr("CREATE INDEX vi1 ON t USING ScaNN"));
+  EXPECT_THAT(joined_ddl, testing::HasSubstr("INCLUDE (v)"));
+  EXPECT_THAT(
+      joined_ddl,
+      testing::HasSubstr(
+          "WITH (tree_depth = 2, num_leaves = 100, distance_type = 'COSINE')"));
+  EXPECT_THAT(joined_ddl, testing::HasSubstr("LOCALITY GROUP lg"));
+  EXPECT_THAT(joined_ddl, testing::HasSubstr("WHERE (emb1 IS NOT NULL)"));
+}
+
+TEST_P(SchemaUpdaterTest, AlterVectorIndexStoredColumnsPg) {
+  if (GetParam() != POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const Schema> schema,
+      CreateSchema({R"sql(
+        CREATE TABLE base (
+          k bigint PRIMARY KEY,
+          v1 bigint,
+          v2 varchar,
+          emb real[] vector length 128
+        )
+      )sql",
+                    R"sql(
+        CREATE INDEX vi ON base USING ScaNN (emb)
+          WITH (distance_type = 'euclidean')
+          WHERE emb IS NOT NULL
+      )sql",
+                    R"sql(ALTER INDEX vi ADD INCLUDE COLUMN v1)sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false));
+
+  const Index* vi = schema->FindIndex("vi");
+  ASSERT_NE(vi, nullptr);
+  ASSERT_EQ(vi->stored_columns().size(), 1);
+  EXPECT_EQ(vi->stored_columns()[0]->Name(), "v1");
+
+  EXPECT_THAT(
+      UpdateSchema(schema.get(),
+                   {R"sql(ALTER INDEX vi ADD INCLUDE COLUMN nonexistent)sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false),
+      StatusIs(error::VectorIndexStoredColumnNotFound("vi", "nonexistent")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(),
+                   {R"sql(ALTER INDEX vi ADD INCLUDE COLUMN v1)sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false),
+      StatusIs(error::VectorIndexStoredColumnAlreadyExists("vi", "v1")));
+  EXPECT_THAT(UpdateSchema(schema.get(),
+                           {R"sql(ALTER INDEX vi ADD INCLUDE COLUMN k)sql"},
+                           /*proto_descriptor_bytes=*/"",
+                           /*dialect=*/POSTGRESQL,
+                           /*use_gsql_to_pg_translation=*/false),
+              StatusIs(error::VectorIndexStoredColumnIsKey("vi", "k", "base")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(),
+                   {R"sql(ALTER INDEX vi ADD INCLUDE COLUMN emb)sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false),
+      StatusIs(error::VectorIndexStoredColumnAlreadyPrimaryKey("vi", "emb")));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(),
+                   {R"sql(ALTER INDEX vi DROP INCLUDE COLUMN nonexistent)sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false),
+      StatusIs(error::ColumnNotFound("vi", "nonexistent")));
+  EXPECT_THAT(UpdateSchema(schema.get(),
+                           {R"sql(ALTER INDEX vi DROP INCLUDE COLUMN k)sql"},
+                           /*proto_descriptor_bytes=*/"",
+                           /*dialect=*/POSTGRESQL,
+                           /*use_gsql_to_pg_translation=*/false),
+              StatusIs(error::ColumnNotFound("vi", "k")));
+  EXPECT_THAT(UpdateSchema(schema.get(),
+                           {R"sql(ALTER INDEX vi DROP INCLUDE COLUMN emb)sql"},
+                           /*proto_descriptor_bytes=*/"",
+                           /*dialect=*/POSTGRESQL,
+                           /*use_gsql_to_pg_translation=*/false),
+              StatusIs(error::VectorIndexNotStoredColumn("vi", "emb")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const Schema> updated_schema,
+      UpdateSchema(schema.get(),
+                   {R"sql(ALTER INDEX vi DROP INCLUDE COLUMN v1)sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false));
+  EXPECT_TRUE(updated_schema->FindIndex("vi")->stored_columns().empty());
+}
+
+TEST_P(SchemaUpdaterTest, AlterVectorIndexLocalityGroup) {
+  if (GetParam() == POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const Schema> schema,
+                       CreateSchema({R"sql(CREATE LOCALITY GROUP lg1)sql",
+                                     R"sql(CREATE LOCALITY GROUP lg2)sql",
+                                     R"sql(
+        CREATE TABLE t (
+          k INT64,
+          emb ARRAY<FLOAT32>(vector_length=>128) NOT NULL,
+        ) PRIMARY KEY(k)
+      )sql",
+                                     R"sql(
+        CREATE VECTOR INDEX vi ON t(emb)
+          OPTIONS(distance_type = 'COSINE', locality_group = NULL)
+      )sql",
+                                     R"sql(
+        ALTER VECTOR INDEX vi SET OPTIONS (locality_group = 'lg1')
+      )sql"}));
+
+  const Index* vi = schema->FindIndex("vi");
+  ASSERT_NE(vi, nullptr);
+  ASSERT_NE(vi->locality_group(), nullptr);
+  EXPECT_EQ(vi->locality_group()->Name(), "lg1");
+  EXPECT_EQ(vi->vector_index_options().locality_group(), "lg1");
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 1);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 0);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> ddl_with_lg,
+                       PrintDDLStatements(schema.get()));
+  std::string joined_with_lg = absl::StrJoin(ddl_with_lg, "\n");
+  EXPECT_THAT(joined_with_lg, testing::HasSubstr("locality_group = 'lg1'"));
+
+  // Setting to the same locality group does not double-increment use_count.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, UpdateSchema(schema.get(), {R"sql(
+        ALTER VECTOR INDEX vi SET OPTIONS (locality_group = 'lg1')
+      )sql"}));
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 1);
+
+  // Changing locality group from lg1 to lg2 updates both use counts.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, UpdateSchema(schema.get(), {R"sql(
+        ALTER VECTOR INDEX vi SET OPTIONS (locality_group = 'lg2')
+      )sql"}));
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 0);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 1);
+  EXPECT_EQ(schema->FindIndex("vi")->locality_group()->Name(), "lg2");
+  EXPECT_EQ(schema->FindIndex("vi")->vector_index_options().locality_group(),
+            "lg2");
+
+  // Non-existent locality group fails with LocalityGroupNotFound.
+  EXPECT_THAT(UpdateSchema(schema.get(), {R"sql(
+        ALTER VECTOR INDEX vi SET OPTIONS (locality_group = 'nonexistent_lg')
+      )sql"}),
+              StatusIs(error::LocalityGroupNotFound("nonexistent_lg")));
+
+  // Resetting locality group clears both pointer and proto option and
+  // decrements use_count.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, UpdateSchema(schema.get(), {R"sql(
+        ALTER VECTOR INDEX vi SET OPTIONS (locality_group = NULL)
+      )sql"}));
+  vi = schema->FindIndex("vi");
+  ASSERT_NE(vi, nullptr);
+  EXPECT_EQ(vi->locality_group(), nullptr);
+  EXPECT_FALSE(vi->vector_index_options().has_locality_group());
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 0);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> ddl_without_lg,
+                       PrintDDLStatements(schema.get()));
+  for (const std::string& stmt : ddl_without_lg) {
+    if (absl::StartsWith(stmt, "CREATE VECTOR INDEX")) {
+      EXPECT_THAT(stmt, testing::Not(testing::HasSubstr("locality_group")));
+    }
+  }
+}
+
+TEST_P(SchemaUpdaterTest, AlterVectorIndexLocalityGroupPg) {
+  if (GetParam() != POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const Schema> schema,
+      CreateSchema({R"sql(CREATE LOCALITY GROUP lg1)sql",
+                    R"sql(CREATE LOCALITY GROUP lg2)sql",
+                    R"sql(
+        CREATE TABLE t (
+          k bigint PRIMARY KEY,
+          emb real[] vector length 128 NOT NULL
+        )
+      )sql",
+                    R"sql(
+        CREATE INDEX vi ON t USING ScaNN (emb)
+          WITH (distance_type = 'cosine') LOCALITY GROUP NULL
+      )sql",
+                    R"sql(ALTER INDEX vi SET LOCALITY GROUP lg1)sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false));
+
+  const Index* vi = schema->FindIndex("vi");
+  ASSERT_NE(vi, nullptr);
+  ASSERT_NE(vi->locality_group(), nullptr);
+  EXPECT_EQ(vi->locality_group()->Name(), "lg1");
+  EXPECT_EQ(vi->vector_index_options().locality_group(), "lg1");
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 1);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 0);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> ddl_with_lg,
+                       PrintDDLStatements(schema.get()));
+  std::string joined_with_lg = absl::StrJoin(ddl_with_lg, "\n");
+  EXPECT_THAT(joined_with_lg, testing::HasSubstr("LOCALITY GROUP lg1"));
+
+  // Setting to the same locality group does not double-increment use_count.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(),
+                           {R"sql(ALTER INDEX vi SET LOCALITY GROUP lg1)sql"},
+                           /*proto_descriptor_bytes=*/"",
+                           /*dialect=*/POSTGRESQL,
+                           /*use_gsql_to_pg_translation=*/false));
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 1);
+
+  // Changing locality group from lg1 to lg2 updates both use counts.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(),
+                           {R"sql(ALTER INDEX vi SET LOCALITY GROUP lg2)sql"},
+                           /*proto_descriptor_bytes=*/"",
+                           /*dialect=*/POSTGRESQL,
+                           /*use_gsql_to_pg_translation=*/false));
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 0);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 1);
+  EXPECT_EQ(schema->FindIndex("vi")->locality_group()->Name(), "lg2");
+  EXPECT_EQ(schema->FindIndex("vi")->vector_index_options().locality_group(),
+            "lg2");
+
+  // Non-existent locality group fails with LocalityGroupNotFound.
+  EXPECT_THAT(UpdateSchema(
+                  schema.get(),
+                  {R"sql(ALTER INDEX vi SET LOCALITY GROUP nonexistent_lg)sql"},
+                  /*proto_descriptor_bytes=*/"",
+                  /*dialect=*/POSTGRESQL,
+                  /*use_gsql_to_pg_translation=*/false),
+              StatusIs(error::LocalityGroupNotFound("nonexistent_lg")));
+
+  // Resetting locality group clears both pointer and proto option and
+  // decrements use_count.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(),
+                           {R"sql(ALTER INDEX vi SET LOCALITY GROUP NULL)sql"},
+                           /*proto_descriptor_bytes=*/"",
+                           /*dialect=*/POSTGRESQL,
+                           /*use_gsql_to_pg_translation=*/false));
+  vi = schema->FindIndex("vi");
+  ASSERT_NE(vi, nullptr);
+  EXPECT_EQ(vi->locality_group(), nullptr);
+  EXPECT_FALSE(vi->vector_index_options().has_locality_group());
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 0);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<std::string> ddl_without_lg,
+                       PrintDDLStatements(schema.get()));
+  for (const std::string& stmt : ddl_without_lg) {
+    if (absl::StartsWith(stmt, "CREATE INDEX")) {
+      EXPECT_THAT(stmt, testing::Not(testing::HasSubstr("LOCALITY GROUP lg2")));
+    }
+  }
+}
+
+TEST_P(SchemaUpdaterTest, AlterVectorIndexRebuild) {
+  if (GetParam() == POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const Schema> schema,
+      CreateSchema({R"sql(
+          CREATE TABLE Base (
+            K INT64,
+            V INT64,
+            Emb ARRAY<FLOAT32>(vector_length=>128) NOT NULL,
+          ) PRIMARY KEY(K)
+        )sql",
+                    R"sql(
+          CREATE VECTOR INDEX VI ON Base(Emb)
+            OPTIONS(distance_type = 'COSINE')
+        )sql",
+                    R"sql(CREATE INDEX NormalIdx ON Base(V))sql"}));
+
+  GOOGLESQL_EXPECT_OK(
+      UpdateSchema(schema.get(), {R"sql(ALTER VECTOR INDEX VI REBUILD)sql"}));
+  EXPECT_THAT(UpdateSchema(schema.get(),
+                           {R"sql(ALTER VECTOR INDEX NormalIdx REBUILD)sql"}),
+              StatusIs(error::IndexNotFound("NormalIdx")));
+  EXPECT_THAT(UpdateSchema(schema.get(),
+                           {R"sql(ALTER VECTOR INDEX NonExistent REBUILD)sql"}),
+              StatusIs(error::IndexNotFound("NonExistent")));
+}
+
+TEST_P(SchemaUpdaterTest, AlterVectorIndexRebuildPg) {
+  if (GetParam() != POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const Schema> schema,
+      CreateSchema({R"sql(
+          CREATE TABLE base (
+            k bigint PRIMARY KEY,
+            v bigint,
+            emb real[] vector length 128 NOT NULL
+          )
+        )sql",
+                    R"sql(
+          CREATE INDEX vi ON base USING ScaNN (emb)
+            WITH (distance_type = 'cosine')
+        )sql",
+                    R"sql(CREATE INDEX normal_idx ON base (v))sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false));
+
+  GOOGLESQL_EXPECT_OK(UpdateSchema(schema.get(),
+                         {R"sql(REINDEX INDEX CONCURRENTLY vi)sql"},
+                         /*proto_descriptor_bytes=*/"",
+                         /*dialect=*/POSTGRESQL,
+                         /*use_gsql_to_pg_translation=*/false));
+  EXPECT_THAT(
+      UpdateSchema(schema.get(), {R"sql(REINDEX INDEX vi)sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false),
+      googlesql_base::testing::StatusIs(
+          absl::StatusCode::kFailedPrecondition,
+          testing::HasSubstr("<REINDEX INDEX> must specify CONCURRENTLY.")));
+  EXPECT_THAT(UpdateSchema(schema.get(),
+                           {R"sql(REINDEX INDEX CONCURRENTLY normal_idx)sql"},
+                           /*proto_descriptor_bytes=*/"",
+                           /*dialect=*/POSTGRESQL,
+                           /*use_gsql_to_pg_translation=*/false),
+              StatusIs(error::IndexNotFound("normal_idx")));
+  EXPECT_THAT(UpdateSchema(schema.get(),
+                           {R"sql(REINDEX INDEX CONCURRENTLY nonexistent)sql"},
+                           /*proto_descriptor_bytes=*/"",
+                           /*dialect=*/POSTGRESQL,
+                           /*use_gsql_to_pg_translation=*/false),
+              StatusIs(error::IndexNotFound("nonexistent")));
+}
+
+TEST_P(SchemaUpdaterTest, DropVectorIndexAndIndexWithLocalityGroup) {
+  if (GetParam() == POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const Schema> schema,
+                       CreateSchema({R"sql(CREATE LOCALITY GROUP lg1)sql",
+                                     R"sql(CREATE LOCALITY GROUP lg2)sql",
+                                     R"sql(
+        CREATE TABLE t (
+          k INT64,
+          v INT64,
+          emb ARRAY<FLOAT32>(vector_length=>128) NOT NULL,
+        ) PRIMARY KEY(k)
+      )sql",
+                                     R"sql(
+        CREATE VECTOR INDEX vi ON t(emb)
+          OPTIONS(distance_type = 'COSINE', locality_group = 'lg1')
+      )sql",
+                                     R"sql(
+        CREATE INDEX idx ON t(v) OPTIONS (locality_group = 'lg2')
+      )sql"}));
+
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 1);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 1);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(), {R"sql(DROP VECTOR INDEX vi)sql",
+                                          R"sql(DROP INDEX idx)sql"}));
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 0);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 0);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema, UpdateSchema(schema.get(), {R"sql(DROP LOCALITY GROUP lg1)sql",
+                                          R"sql(DROP LOCALITY GROUP lg2)sql"}));
+  EXPECT_EQ(schema->FindLocalityGroup("lg1"), nullptr);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2"), nullptr);
+}
+
+TEST_P(SchemaUpdaterTest, DropVectorIndexAndIndexWithLocalityGroupPg) {
+  if (GetParam() != POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const Schema> schema,
+                       CreateSchema({R"sql(CREATE LOCALITY GROUP lg1)sql",
+                                     R"sql(CREATE LOCALITY GROUP lg2)sql",
+                                     R"sql(
+        CREATE TABLE t (
+          k bigint PRIMARY KEY,
+          v bigint,
+          emb real[] vector length 128 NOT NULL
+        )
+      )sql",
+                                     R"sql(
+        CREATE INDEX vi ON t USING ScaNN (emb)
+          WITH (distance_type = 'cosine')
+          LOCALITY GROUP lg1
+      )sql",
+                                     R"sql(
+        CREATE INDEX idx ON t (v) LOCALITY GROUP lg2
+      )sql"},
+                                    /*proto_descriptor_bytes=*/"",
+                                    /*dialect=*/POSTGRESQL,
+                                    /*use_gsql_to_pg_translation=*/false));
+
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 1);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 1);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(),
+                   {R"sql(DROP INDEX vi)sql", R"sql(DROP INDEX idx)sql"},
+                   /*proto_descriptor_bytes=*/"",
+                   /*dialect=*/POSTGRESQL,
+                   /*use_gsql_to_pg_translation=*/false));
+  EXPECT_EQ(schema->FindLocalityGroup("lg1")->use_count(), 0);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2")->use_count(), 0);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema,
+                       UpdateSchema(schema.get(),
+                                    {R"sql(DROP LOCALITY GROUP lg1)sql",
+                                     R"sql(DROP LOCALITY GROUP lg2)sql"},
+                                    /*proto_descriptor_bytes=*/"",
+                                    /*dialect=*/POSTGRESQL,
+                                    /*use_gsql_to_pg_translation=*/false));
+  EXPECT_EQ(schema->FindLocalityGroup("lg1"), nullptr);
+  EXPECT_EQ(schema->FindLocalityGroup("lg2"), nullptr);
 }
 
 TEST_P(SchemaUpdaterTest, CreateSearchIndexWithOptions) {

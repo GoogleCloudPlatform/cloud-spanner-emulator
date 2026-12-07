@@ -31,6 +31,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -355,8 +356,8 @@ ForwardTransformer::GetInputArgumentTypes(
   return input_argument_types;
 }
 
-static absl::StatusOr<std::unique_ptr<googlesql::ResolvedFunctionCall>>
-MakeResolvedFunctionCall(
+absl::StatusOr<std::unique_ptr<googlesql::ResolvedFunctionCall>>
+ForwardTransformer::MakeResolvedFunctionCall(
     FunctionAndSignature function_and_signature,
     std::vector<std::unique_ptr<googlesql::ResolvedExpr>> argument_list) {
   googlesql::ResolvedFunctionCallBase::ErrorMode error_mode =
@@ -509,6 +510,10 @@ ForwardTransformer::BuildGsqlResolvedFunctionCall(
 absl::StatusOr<std::unique_ptr<googlesql::ResolvedFunctionCall>>
 ForwardTransformer::BuildGsqlResolvedFunctionCall(
     const FuncExpr& func, ExprTransformerInfo* expr_transformer_info) {
+  if (IsSetReturningFunction(&func.xpr)) {
+    return absl::InvalidArgumentError(
+        "Set-returning functions are not allowed in scalar expressions");
+  }
   GOOGLESQL_ASSIGN_OR_RETURN(
       std::unique_ptr<googlesql::ResolvedFunctionCall> function_call,
       BuildGsqlResolvedFunctionCall(func.funcid, func.args,
@@ -516,7 +521,8 @@ ForwardTransformer::BuildGsqlResolvedFunctionCall(
   if (func.functionHints) {
     GOOGLESQL_ASSIGN_OR_RETURN(
         std::vector<std::unique_ptr<const googlesql::ResolvedOption>> hint_list,
-        BuildGsqlResolvedOptionList(*func.functionHints, /*scope=*/nullptr));
+        BuildGsqlResolvedOptionList(*func.functionHints,
+                                    &empty_var_index_scope_));
     function_call->set_hint_list(std::move(hint_list));
   }
   return function_call;
@@ -648,7 +654,7 @@ ForwardTransformer::BuildGsqlResolvedAggregateFunctionCall(
     GOOGLESQL_ASSIGN_OR_RETURN(
         std::vector<std::unique_ptr<const googlesql::ResolvedOption>> hint_list,
         BuildGsqlResolvedOptionList(*agg_function.functionHints,
-                                    /*scope=*/nullptr));
+                                    &empty_var_index_scope_));
     resolved_function_call->set_hint_list(std::move(hint_list));
   }
 
@@ -1134,13 +1140,20 @@ ForwardTransformer::BuildGsqlInFunctionCall(
 
   // TODO: b/322384712 - Remove the following two if statements after
   // implementing PG NaN comparison for double precision[] and float4[] columns.
-  if (array_op_arg_is_array &&
+  // Check `IsA(array_argument, Var) || IsA(array_argument, Param)` rather than
+  // `array_op_arg_is_array`, because `AppendGsqlInFunctionCallArrayArg` also
+  // sets `array_op_arg_is_array = true` for empty `ArrayExpr` constructors
+  // (e.g. `ARRAY[]::float8[]` and `ARRAY[]::float4[]`), which contain no NaN
+  // elements and are supported via `$in_array`.
+  const bool is_column_or_param_array =
+      IsA(array_argument, Var) || IsA(array_argument, Param);
+  if (is_column_or_param_array &&
       argument_list.at(1)->type()->AsArray()->element_type()->IsFloat()) {
     return absl::InvalidArgumentError(
         "ANY/SOME expressions with float4[] column references are "
         "not supported.");
   }
-  if (array_op_arg_is_array &&
+  if (is_column_or_param_array &&
       argument_list.at(1)->type()->AsArray()->element_type()->IsDouble()) {
     return absl::InvalidArgumentError(
         "ANY/SOME expressions with double precision[] column references are "
@@ -1279,8 +1292,7 @@ absl::Status ForwardTransformer::AppendGsqlAllFunctionCallArrayArg(
             *internal::PostgresConstCastNode(Param, array_argument)));
     GOOGLESQL_RET_CHECK(param_ref->type()->IsArray());
     argument_list.push_back(std::move(param_ref));
-  } else {
-    GOOGLESQL_RET_CHECK(IsA(array_argument, ArrayExpr));
+  } else if (IsA(array_argument, ArrayExpr)) {
     ArrayExpr* array_node =
         internal::PostgresCastNode(ArrayExpr, array_argument);
     if (array_node->multidims) {
@@ -1290,6 +1302,13 @@ absl::Status ForwardTransformer::AppendGsqlAllFunctionCallArrayArg(
     GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<googlesql::ResolvedExpr> array_arg,
                      BuildGsqlResolvedExpr(*array_node, expr_transformer_info));
     argument_list.push_back(std::move(array_arg));
+  } else {
+    // Reject other array-typed expressions (such as CaseExpr, SubscriptingRef,
+    // NullIfExpr, or MinMaxExpr) that are not handled by the specific checks in
+    // BuildGsqlAllFunctionCall.
+    return absl::InvalidArgumentError(
+        "ALL expressions are only supported with array constructors (ARRAY[]), "
+        "column references, or query parameters");
   }
   return absl::OkStatus();
 }
@@ -1319,8 +1338,7 @@ absl::StatusOr<bool> ForwardTransformer::AppendGsqlInFunctionCallArrayArg(
             *internal::PostgresConstCastNode(Param, array_argument)));
     GOOGLESQL_RET_CHECK(param_ref->type()->IsArray());
     argument_list.push_back(std::move(param_ref));
-  } else {
-    GOOGLESQL_RET_CHECK(IsA(array_argument, ArrayExpr));
+  } else if (IsA(array_argument, ArrayExpr)) {
     // Get each expression from the array and add them to the argument list.
     ArrayExpr* array_node =
         internal::PostgresCastNode(ArrayExpr, array_argument);
@@ -1342,9 +1360,48 @@ absl::StatusOr<bool> ForwardTransformer::AppendGsqlInFunctionCallArrayArg(
       GOOGLESQL_ASSIGN_OR_RETURN(
           std::unique_ptr<googlesql::ResolvedExpr> array_arg,
           BuildGsqlResolvedExpr(*array_node, expr_transformer_info));
+      const googlesql::Type* element_type =
+          array_arg->type()->AsArray()->element_type();
+      if (element_type->IsFloat() || element_type->IsDouble()) {
+        // When the scalar operand was mapped by `GetResolvedExprForComparison`
+        // (either to INT64 via `pg.map_double_to_int`/`pg.map_float_to_int` or
+        // from FLOAT to DOUBLE when `cast_float_to_double` is true), construct
+        // the empty array literal with the mapped element type so that
+        // `$in_array` receives homogeneous operand types.
+        GOOGLESQL_ASSIGN_OR_RETURN(
+            std::unique_ptr<googlesql::ResolvedExpr> mapped_elem,
+            GetResolvedExprForComparison(
+                googlesql::MakeResolvedLiteral(
+                    element_type, googlesql::Value::Null(element_type)),
+                cast_float_to_double));
+        if (!mapped_elem->type()->Equals(element_type)) {
+          const googlesql::ArrayType* mapped_array_type = nullptr;
+          if (mapped_elem->type()->IsInt64()) {
+            mapped_array_type = googlesql::types::Int64ArrayType();
+          } else if (mapped_elem->type()->IsDouble()) {
+            mapped_array_type = googlesql::types::DoubleArrayType();
+          }
+          GOOGLESQL_RET_CHECK_NE(mapped_array_type, nullptr);
+          auto mapped_array_arg = googlesql::MakeResolvedLiteral(
+              mapped_array_type,
+              googlesql::Value::EmptyArray(mapped_array_type));
+          if (array_arg->GetParseLocationRangeOrNULL() != nullptr) {
+            mapped_array_arg->SetParseLocationRange(
+                *array_arg->GetParseLocationRangeOrNULL());
+          }
+          array_arg = std::move(mapped_array_arg);
+        }
+      }
       argument_list.push_back(std::move(array_arg));
       appended_arg_is_array = true;
     }
+  } else {
+    // Reject other array-typed expressions (such as CaseExpr, SubscriptingRef,
+    // NullIfExpr, or MinMaxExpr) that are not handled by the specific checks in
+    // BuildGsqlInFunctionCall.
+    return absl::InvalidArgumentError(
+        "ANY, SOME, and IN expressions are only supported with array "
+        "constructors (ARRAY[]), column references, or query parameters");
   }
   return appended_arg_is_array;
 }
@@ -1605,35 +1662,15 @@ ForwardTransformer::BuildGsqlResolvedArraySliceFunctionCall(
   }
 
   // If this List element is a nullptr it means no upperbound was specified for
-  // slicing. Set the upperbound as the return value of array_upper() i.e., the
-  // last array index. For example, array_value[2:] would get transformed as
-  // array_value[2: array_upper(array_value, 1)]
+  // slicing. Set the upperbound to INT64_MAX so all elements from the
+  // lowerbound to the end of the array are included without evaluating the
+  // array expression a second time or returning NULL on an empty array (where
+  // array_upper returns NULL).
   std::unique_ptr<googlesql::ResolvedExpr> upper_index;
   if (linitial(subscripting_ref.refupperindexpr) == nullptr) {
-    GOOGLESQL_ASSIGN_OR_RETURN(std::unique_ptr<googlesql::ResolvedExpr> upper_bound_array,
-                     BuildGsqlResolvedExpr(*subscripting_ref.refexpr,
-                                           expr_transformer_info));
-
-    std::unique_ptr<googlesql::ResolvedExpr> one_literal =
-        googlesql::MakeResolvedLiteral(googlesql::types::Int64Type(),
-                                       googlesql::Value::Int64(1));
-
-    std::vector<std::unique_ptr<googlesql::ResolvedExpr>> upper_bound_arg_list;
-    upper_bound_arg_list.push_back(std::move(upper_bound_array));
-    upper_bound_arg_list.push_back(std::move(one_literal));
-
-    std::vector<googlesql::InputArgumentType> upper_bound_arg_types =
-        GetInputArgumentTypes(upper_bound_arg_list);
-
-    GOOGLESQL_ASSIGN_OR_RETURN(
-        FunctionAndSignature array_upper_function_and_signature,
-        catalog_adapter_->GetEngineSystemCatalog()->GetFunctionAndSignature(
-            F_ARRAY_UPPER, upper_bound_arg_types,
-            catalog_adapter_->analyzer_options().language()));
-    GOOGLESQL_ASSIGN_OR_RETURN(upper_index,
-                     MakeResolvedFunctionCall(
-                         array_upper_function_and_signature,
-                         std::move(upper_bound_arg_list)));
+    upper_index = googlesql::MakeResolvedLiteral(
+        googlesql::types::Int64Type(),
+        googlesql::Value::Int64(std::numeric_limits<int64_t>::max()));
   } else {
     GOOGLESQL_ASSIGN_OR_RETURN(
         upper_index,

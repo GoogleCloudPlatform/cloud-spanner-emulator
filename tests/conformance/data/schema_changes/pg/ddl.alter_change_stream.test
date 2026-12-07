@@ -81,33 +81,113 @@ ALTER CHANGE STREAM change_stream_drop_for_all DROP FOR ALL;
 CREATE CHANGE STREAM change_stream_drop_for_all;
 
 ==
+# ALTER CHANGE STREAM SET FOR another table releases a table that was tracked
+# by explicit columns, so that the table can be dropped.
+CREATE TABLE table1 (
+  id bigint NOT NULL,
+  column1 bigint,
+  PRIMARY KEY(id)
+);
+CREATE TABLE table2 (
+  id bigint NOT NULL,
+  PRIMARY KEY(id)
+);
+CREATE CHANGE STREAM change_stream FOR table1(column1);
+ALTER CHANGE STREAM change_stream SET FOR table2;
+DROP TABLE table1;
+--
+CREATE TABLE table2 (
+  id bigint NOT NULL,
+  PRIMARY KEY(id)
+);
+CREATE CHANGE STREAM change_stream FOR table2
+==
+# ALTER CHANGE STREAM DROP FOR ALL releases a table that was tracked by its
+# primary key only, so that the table can be dropped in the same batch.
+CREATE TABLE table1 (
+  id bigint NOT NULL,
+  column1 bigint,
+  PRIMARY KEY(id)
+);
+CREATE CHANGE STREAM change_stream FOR table1();
+ALTER CHANGE STREAM change_stream DROP FOR ALL;
+DROP TABLE table1;
+--
+CREATE CHANGE STREAM change_stream
+==
+# Renaming a table rewrites the FOR clause of the change streams that name it.
+CREATE TABLE table1 (
+  id bigint NOT NULL,
+  column1 bigint,
+  PRIMARY KEY(id)
+);
+CREATE CHANGE STREAM change_stream1 FOR table1;
+CREATE CHANGE STREAM change_stream2 FOR table1(column1);
+ALTER TABLE table1 RENAME TO table2;
+--
+CREATE TABLE table2 (
+  id bigint NOT NULL,
+  column1 bigint,
+  PRIMARY KEY(id)
+);
+CREATE CHANGE STREAM change_stream1 FOR table2;
+CREATE CHANGE STREAM change_stream2 FOR table2(column1)
+==
 CREATE CHANGE STREAM change_stream_options;
 ALTER CHANGE STREAM change_stream_options SET (retention_period = '7d', value_capture_type = 'NEW_ROW');
 --
 CREATE CHANGE STREAM change_stream_options
 WITH (value_capture_type = 'NEW_ROW', retention_period = '7d')
 ==
-# TODO: The emulator returns the following error:
-# ERROR: Change Streams only support value capture types in OLD_AND_NEW_VALUES, NEW_ROW, and NEW_VALUES.
-# CREATE CHANGE STREAM change_stream_null;
-# ALTER CHANGE STREAM change_stream_null SET (value_capture_type = null);
-# --
-# CREATE CHANGE STREAM change_stream_null
-# ==
-# TODO: The emulator returns the following error:
-# ERROR: Change Streams only support value capture types in OLD_AND_NEW_VALUES, NEW_ROW, and NEW_VALUES.
-# CREATE CHANGE STREAM change_stream_null;
-# ALTER CHANGE STREAM change_stream_null SET (value_capture_type = 'null');
-# --
-# CREATE CHANGE STREAM change_stream_null
-# ==
-# TODO: The emulator returns the following error:
-# ERROR: Change Streams only support value capture types in OLD_AND_NEW_VALUES, NEW_ROW, and NEW_VALUES.
-# CREATE CHANGE STREAM change_stream_null;
-# ALTER CHANGE STREAM change_stream_null SET (value_capture_type = NULL);
-# --
-# CREATE CHANGE STREAM change_stream_null
-# ==
+# ALTER CHANGE STREAM SET keeps the options that are not mentioned.
+CREATE CHANGE STREAM change_stream_merge WITH (retention_period = '7d', value_capture_type = 'NEW_ROW', exclude_insert = true, exclude_ttl_deletes = true);
+ALTER CHANGE STREAM change_stream_merge SET (exclude_delete = true);
+--
+CREATE CHANGE STREAM change_stream_merge
+WITH (value_capture_type = 'NEW_ROW', retention_period = '7d', exclude_insert = true, exclude_delete = true, exclude_ttl_deletes = true)
+==
+# Successive ALTER CHANGE STREAM SET statements accumulate, and a later
+# statement overrides the options it mentions.
+CREATE CHANGE STREAM change_stream_accumulate WITH (retention_period = '7d', exclude_ttl_deletes = true);
+ALTER CHANGE STREAM change_stream_accumulate SET (retention_period = '2d', allow_txn_exclusion = true);
+ALTER CHANGE STREAM change_stream_accumulate SET (exclude_delete = true);
+--
+CREATE CHANGE STREAM change_stream_accumulate
+WITH (retention_period = '2d', exclude_delete = true, allow_txn_exclusion = true, exclude_ttl_deletes = true)
+==
+CREATE CHANGE STREAM change_stream_null;
+ALTER CHANGE STREAM change_stream_null SET (value_capture_type = null);
+--
+CREATE CHANGE STREAM change_stream_null
+==
+CREATE CHANGE STREAM change_stream_null;
+ALTER CHANGE STREAM change_stream_null SET (value_capture_type = 'null');
+--
+CREATE CHANGE STREAM change_stream_null
+==
+CREATE CHANGE STREAM change_stream_null;
+ALTER CHANGE STREAM change_stream_null SET (value_capture_type = NULL);
+--
+CREATE CHANGE STREAM change_stream_null
+==
+# ALTER CHANGE STREAM SET with NULL resets the option to its default.
+CREATE CHANGE STREAM change_stream_reset WITH (retention_period = '7d', value_capture_type = 'NEW_ROW', exclude_update = true);
+ALTER CHANGE STREAM change_stream_reset SET (value_capture_type = NULL, exclude_update = NULL);
+--
+CREATE CHANGE STREAM change_stream_reset
+WITH (retention_period = '7d')
+==
+# ALTER CHANGE STREAM SET with NULL for every option.
+CREATE CHANGE STREAM change_stream_reset_all WITH (retention_period = '7d', value_capture_type = 'NEW_ROW', exclude_insert = true, exclude_update = true, exclude_delete = true, allow_txn_exclusion = true, exclude_ttl_deletes = true);
+ALTER CHANGE STREAM change_stream_reset_all SET (retention_period = NULL, value_capture_type = NULL, exclude_insert = NULL, exclude_update = NULL, exclude_delete = NULL, allow_txn_exclusion = NULL, exclude_ttl_deletes = NULL);
+--
+CREATE CHANGE STREAM change_stream_reset_all
+==
+# CREATE CHANGE STREAM with NULL options leaves the options at their defaults.
+CREATE CHANGE STREAM change_stream_create_null WITH (value_capture_type = NULL, exclude_insert = NULL);
+--
+CREATE CHANGE STREAM change_stream_create_null
+==
 ALTER CHANGE STREAM change_stream_no_option_set;
 --
 ERROR: [ERROR] syntax error at end of input; failed to parse the DDL statements.

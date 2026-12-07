@@ -26,7 +26,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     language-pack-en \
     default-jre \
     default-jdk \
-    protobuf-compiler \
     python3 \
     && add-apt-repository ppa:ubuntu-toolchain-r/test -y \
     && apt-get update \
@@ -35,7 +34,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        g++-${GCC_VERSION} \
     && update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-${GCC_VERSION} 90 \
        --slave /usr/bin/g++ g++ /usr/bin/g++-${GCC_VERSION} \
-    && apt-get install -y --no-install-recommends --only-upgrade libstdc++6
+    && apt-get install -y --no-install-recommends --only-upgrade libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
 
 # Create a symlink so 'python' points to 'python3'
 RUN ln -s /usr/bin/python3 /usr/bin/python
@@ -50,8 +50,7 @@ ENV EXTRA_BAZEL_ARGS="--tool_java_runtime_version=local_jdk"
 # Install google-cloud-sdk to get gcloud.
 RUN curl https://sdk.cloud.google.com > install.sh                          && \
     bash install.sh --disable-prompts                                       && \
-    ln -s /root/google-cloud-sdk/bin/gcloud /usr/bin/gcloud                 && \
-    ln -s /root/google-cloud-sdk/bin/gsutil /usr/bin/gsutil
+    ln -s /root/google-cloud-sdk/bin/gcloud /usr/bin/gcloud
 
 ENV GCLOUD_DIR="/usr/bin"
 

@@ -204,6 +204,22 @@ std::unique_ptr<const backend::Schema> CreateSchemaWithForeignKeyOnDelete(
     database_api::DatabaseDialect dialect =
         database_api::DatabaseDialect::GOOGLE_STANDARD_SQL);
 
+// Creates a schema with foreign key constraints that have ON DELETE SET NULL
+// clauses.
+std::unique_ptr<const backend::Schema>
+CreateSchemaWithForeignKeyOnDeleteSetNull(
+    googlesql::TypeFactory* type_factory,
+    database_api::DatabaseDialect dialect =
+        database_api::DatabaseDialect::GOOGLE_STANDARD_SQL);
+
+// Creates a schema combining foreign key constraints with ON DELETE CASCADE and
+// ON DELETE SET NULL clauses.
+std::unique_ptr<const backend::Schema>
+CreateSchemaWithForeignKeyOnDeleteCascadeAndSetNull(
+    googlesql::TypeFactory* type_factory,
+    database_api::DatabaseDialect dialect =
+        database_api::DatabaseDialect::GOOGLE_STANDARD_SQL);
+
 std::unique_ptr<const backend::Schema> CreateSchemaWithView(
     googlesql::TypeFactory* type_factory);
 

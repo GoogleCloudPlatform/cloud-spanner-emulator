@@ -102,6 +102,11 @@ extern FuncCandidateList FuncnameGetCandidates(List *names,
 					  bool expand_defaults,
 						bool include_out_arguments,
 					  bool missing_ok);
+// SPANGRES BEGIN
+extern bool NamedCallMatchFound(Oid proc_oid, int nargs, List *argnames,
+                                bool include_out_arguments, int pronargs,
+                                int **argnumbers);
+// SPANGRES END
 extern bool FunctionIsVisible(Oid funcid);
 
 extern Oid	OpernameGetOprid(List *names, Oid oprleft, Oid oprright);

@@ -86,9 +86,9 @@ class SchemaGraphEditor {
   template <typename T>
   absl::Status EditNode(const SchemaNode* node,
                         const EditCallback<T>& edit_cb) {
-    GOOGLESQL_RET_CHECK(deleted_nodes_.empty())
-        << "Graph has deleted nodes. It must be canonicalized before "
-        << "making further changes.";
+    GOOGLESQL_RET_CHECK(std::find(deleted_nodes_.begin(), deleted_nodes_.end(), node) ==
+              deleted_nodes_.end())
+        << "Node is already marked for deletion and cannot be modified.";
 
     // Get an editable node.
     T* editable = const_cast<SchemaNode*>(node)->As<T>();

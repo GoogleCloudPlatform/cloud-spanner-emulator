@@ -269,6 +269,84 @@ TEST_P(DatabaseOptionTest, ValidColumnarPolicyOptionName) {
   EXPECT_EQ(schema->options()->columnar_policy().value(), "enabled");
 }
 
+TEST_P(DatabaseOptionTest, ValidDefaultTxnIsolationOptionName) {
+  std::unique_ptr<const Schema> schema;
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema,
+                         CreateSchema({R"(
+      ALTER DATABASE db SET default_transaction_isolation = 'serializable'
+                                      )"},
+                                      /*proto_descriptor_bytes=*/"",
+                                      /*dialect=*/POSTGRESQL,
+                                      /*use_gsql_to_pg_translation=*/false));
+  } else {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, CreateSchema({R"(
+      ALTER DATABASE db SET OPTIONS (default_transaction_isolation = 'serializable')
+        )"}));
+  }
+  ASSERT_TRUE(schema->options()->default_transaction_isolation().has_value());
+  EXPECT_EQ(schema->options()->default_transaction_isolation().value(),
+            "serializable");
+}
+
+TEST_P(DatabaseOptionTest, ValidDefaultReadLockModeOptionName) {
+  std::unique_ptr<const Schema> schema;
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema,
+                         CreateSchema({R"(
+      ALTER DATABASE db SET spanner.default_read_lock_mode = 'optimistic'
+                                      )"},
+                                      /*proto_descriptor_bytes=*/"",
+                                      /*dialect=*/POSTGRESQL,
+                                      /*use_gsql_to_pg_translation=*/false));
+  } else {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, CreateSchema({R"(
+      ALTER DATABASE db SET OPTIONS (default_read_lock_mode = 'optimistic')
+        )"}));
+  }
+  ASSERT_TRUE(schema->options()->default_read_lock_mode().has_value());
+  EXPECT_EQ(schema->options()->default_read_lock_mode().value(), "optimistic");
+}
+
+TEST_P(DatabaseOptionTest, ValidDefaultTxnIsolationOptionCaseInsensitive) {
+  std::unique_ptr<const Schema> schema;
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema,
+                         CreateSchema({R"(
+      ALTER DATABASE db SET default_transaction_isolation = 'REPEATABLE READ'
+                                      )"},
+                                      /*proto_descriptor_bytes=*/"",
+                                      /*dialect=*/POSTGRESQL,
+                                      /*use_gsql_to_pg_translation=*/false));
+  } else {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, CreateSchema({R"(
+      ALTER DATABASE db SET OPTIONS (default_transaction_isolation = 'REPEATABLE READ')
+        )"}));
+  }
+  ASSERT_TRUE(schema->options()->default_transaction_isolation().has_value());
+  EXPECT_EQ(schema->options()->default_transaction_isolation().value(),
+            "repeatable read");
+}
+
+TEST_P(DatabaseOptionTest, ValidDefaultReadLockModeOptionCaseInsensitive) {
+  std::unique_ptr<const Schema> schema;
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema,
+                         CreateSchema({R"(
+      ALTER DATABASE db SET spanner.default_read_lock_mode = 'OPTIMISTIC'
+                                      )"},
+                                      /*proto_descriptor_bytes=*/"",
+                                      /*dialect=*/POSTGRESQL,
+                                      /*use_gsql_to_pg_translation=*/false));
+  } else {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(schema, CreateSchema({R"(
+      ALTER DATABASE db SET OPTIONS (default_read_lock_mode = 'OPTIMISTIC')
+        )"}));
+  }
+  ASSERT_TRUE(schema->options()->default_read_lock_mode().has_value());
+  EXPECT_EQ(schema->options()->default_read_lock_mode().value(), "optimistic");
+}
+
 TEST_P(DatabaseOptionTest, InvalidDatabaseOptionName) {
   std::unique_ptr<const Schema> schema;
   if (GetParam() == POSTGRESQL) {

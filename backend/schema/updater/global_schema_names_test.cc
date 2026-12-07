@@ -80,9 +80,6 @@ TEST(GlobalSchemaNames, GenerateForeignKeyName) {
   EXPECT_THAT(status.value(), Eq("FK_Albums_Songs_42ABDA0A1D54791A_1"));
 
   // Truncate long names.
-  std::string long_referencing_name(limits::kMaxSchemaIdentifierLength / 4,
-                                    'x');
-  std::string long_referenced_name(limits::kMaxSchemaIdentifierLength, 'y');
   status = names.GenerateForeignKeyName(
       std::string(limits::kMaxSchemaIdentifierLength / 4, 'x'),
       std::string(limits::kMaxSchemaIdentifierLength, 'y'));

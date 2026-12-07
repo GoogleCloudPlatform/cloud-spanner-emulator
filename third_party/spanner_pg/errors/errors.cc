@@ -41,6 +41,10 @@ namespace spangres {
 namespace error {
 
 absl::StatusCode CanonicalCode(int pg_error_code) {
+  if (pg_error_code ==
+      ERRCODE_QUERY_CANCELED) {  // NOLINT(misc-include-cleaner)
+    return absl::StatusCode::kCancelled;
+  }
   switch (ERRCODE_TO_CATEGORY(pg_error_code)) {
     case ERRCODE_TO_CATEGORY(ERRCODE_FEATURE_NOT_SUPPORTED):
       return absl::StatusCode::kUnimplemented;

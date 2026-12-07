@@ -24,9 +24,8 @@
 
 #include "googlesql/public/evaluator_table_iterator.h"
 #include "googlesql/public/table_valued_function.h"
-#include "absl/container/flat_hash_map.h"
 #include "absl/status/statusor.h"
-#include "absl/time/time.h"
+#include "backend/query/queue/queue_query_manager.h"
 #include "backend/schema/catalog/queue.h"
 #include "googlesql/base/status_macros.h"
 
@@ -35,32 +34,30 @@ namespace spanner {
 namespace emulator {
 namespace backend {
 
-struct QueueReceiveMetadata {
-  bool is_queue_receive_query = false;
-  absl::Duration max_duration = absl::ZeroDuration();
-  // Maps each leased row key to its latest delivery timestamp.
-  absl::flat_hash_map<std::string, absl::Time> leased_row_keys;
-  int lease_token_counter = 0;
-};
-
 class QueryableQueueReceiveTvf : public googlesql::TableValuedFunction {
  public:
   explicit QueryableQueueReceiveTvf(
       std::vector<std::string> function_name_path,
       const googlesql::FunctionSignature& signature,
       const googlesql::TVFRelation& result_schema, const Queue* queue,
-      googlesql::Catalog* catalog)
+      googlesql::Catalog* catalog,
+      QueueQueryManager* queue_query_manager = nullptr,
+      QueueReceiveMetadata* metadata = nullptr)
       : googlesql::TableValuedFunction(
             function_name_path, /*group=*/"",
             std::vector<googlesql::FunctionSignature>{signature}),
         result_schema_(result_schema),
         queue_(queue),
-        catalog_(catalog) {}
+        catalog_(catalog),
+        queue_query_manager_(queue_query_manager),
+        metadata_(metadata) {}
 
   static absl::StatusOr<std::unique_ptr<QueryableQueueReceiveTvf>> Create(
       const Queue* queue, googlesql::Catalog* catalog,
       googlesql::TypeFactory* type_factory, bool is_pg = false,
-      std::vector<std::string> tvf_name_path = {});
+      std::vector<std::string> tvf_name_path = {},
+      QueueQueryManager* queue_query_manager = nullptr,
+      QueueReceiveMetadata* metadata = nullptr);
 
   ~QueryableQueueReceiveTvf() override = default;
 
@@ -86,15 +83,12 @@ class QueryableQueueReceiveTvf : public googlesql::TableValuedFunction {
   const Queue* queue() const { return queue_; }
   googlesql::TVFRelation result_schema() const { return result_schema_; }
 
-  void set_metadata(QueueReceiveMetadata* metadata) const {
-    metadata_ = metadata;
-  }
-
  private:
   const googlesql::TVFRelation result_schema_;
   const Queue* queue_;
   googlesql::Catalog* catalog_;
-  mutable QueueReceiveMetadata* metadata_ = nullptr;
+  QueueQueryManager* const queue_query_manager_;
+  QueueReceiveMetadata* const metadata_;
 };
 
 class QueryableQueueRenewLeaseTvf : public googlesql::TableValuedFunction {
@@ -102,16 +96,19 @@ class QueryableQueueRenewLeaseTvf : public googlesql::TableValuedFunction {
   explicit QueryableQueueRenewLeaseTvf(
       std::vector<std::string> function_name_path,
       const googlesql::FunctionSignature& signature,
-      const googlesql::TVFRelation& result_schema, const Queue* queue)
+      const googlesql::TVFRelation& result_schema, const Queue* queue,
+      QueueQueryManager* queue_query_manager = nullptr)
       : googlesql::TableValuedFunction(
             function_name_path, /*group=*/"",
             std::vector<googlesql::FunctionSignature>{signature}),
         result_schema_(result_schema),
-        queue_(queue) {}
+        queue_(queue),
+        queue_query_manager_(queue_query_manager) {}
 
   static absl::StatusOr<std::unique_ptr<QueryableQueueRenewLeaseTvf>> Create(
       const Queue* queue, googlesql::TypeFactory* type_factory,
-      bool is_pg = false, std::vector<std::string> tvf_name_path = {});
+      bool is_pg = false, std::vector<std::string> tvf_name_path = {},
+      QueueQueryManager* queue_query_manager = nullptr);
 
   ~QueryableQueueRenewLeaseTvf() override = default;
 
@@ -140,6 +137,7 @@ class QueryableQueueRenewLeaseTvf : public googlesql::TableValuedFunction {
  private:
   const googlesql::TVFRelation result_schema_;
   const Queue* queue_;
+  QueueQueryManager* const queue_query_manager_;
 };
 
 }  // namespace backend

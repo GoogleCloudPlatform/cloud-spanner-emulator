@@ -174,6 +174,14 @@ class Index::Editor {
 
   Editor& set_locality_group(const LocalityGroup* locality_group) {
     instance_->locality_group_ = locality_group;
+    if (instance_->index_type_ == Index::IndexType::kVectorIndex) {
+      if (locality_group == nullptr) {
+        instance_->vector_index_options_.clear_locality_group();
+      } else {
+        instance_->vector_index_options_.set_locality_group(
+            locality_group->Name());
+      }
+    }
     return *this;
   }
 

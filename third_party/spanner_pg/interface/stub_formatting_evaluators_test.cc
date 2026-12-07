@@ -62,6 +62,11 @@ TEST(StubEvaluatorTest, NumericToNumber) {
       StatusIs(absl::StatusCode::kUnimplemented, HasSubstr("NumericToNumber")));
 }
 
+TEST(StubEvaluatorTest, QuoteIdent) {
+  EXPECT_THAT(QuoteIdent("foo"), StatusIs(absl::StatusCode::kUnimplemented,
+                                          HasSubstr("QuoteIdent")));
+}
+
 }  // namespace
 }  // namespace postgres_translator::function_evaluators
 

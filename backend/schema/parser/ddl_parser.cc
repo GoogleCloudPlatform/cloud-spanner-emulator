@@ -97,6 +97,11 @@ const char kDefaultTimeZoneOptionName[] = "default_time_zone";
 const char kColumnarPolicyOptionName[] = "columnar_policy";
 const char kFulltextDictionaryTableOptionName[] = "fulltext_dictionary_table";
 const char kScoreVersionOptionName[] = "score_version";
+const char kDefaultTransactionIsolationOptionName[] =
+    "default_transaction_isolation";
+const char kInternalDefaultIsolationLevelOptionName[] =
+    "default_isolation_level";
+const char kDefaultReadLockModeOptionName[] = "default_read_lock_mode";
 const char kVectorIndexTreeDepth[] = "tree_depth";
 const char kVectorIndexNumberOfLeaves[] = "num_leaves";
 const char kVectorIndexNumberOfBranches[] = "num_branches";
@@ -379,6 +384,9 @@ void VisitStringOrNullOptionValNode(const SimpleNode* value_node,
       !ValidateStringLiteralImage(value_node->image(), /*force=*/true, nullptr)
            .ok()) {
     std::string option_name = option->option_name();
+    if (option_name == kInternalDefaultIsolationLevelOptionName) {
+      option_name = kDefaultTransactionIsolationOptionName;
+    }
     errors->push_back(
         absl::StrCat("Unexpected value for option: ", option_name,
                      ". Supported option values are strings and NULL."));
@@ -391,6 +399,15 @@ void VisitStringOrNullOptionValNode(const SimpleNode* value_node,
     return;
   }
   option->set_string_value(string_value);
+}
+
+void VisitLowercaseStringOrNullOptionValNode(const SimpleNode* value_node,
+                                             SetOption* option,
+                                             std::vector<std::string>* errors) {
+  VisitStringOrNullOptionValNode(value_node, option, errors);
+  if (!option->string_value().empty()) {
+    option->set_string_value(absl::AsciiStrToLower(option->string_value()));
+  }
 }
 
 void VisitBoolOrNullOptionValNode(const SimpleNode* value_node,
@@ -1407,6 +1424,8 @@ ForeignKey::Action GetForeignKeyAction(const SimpleNode* node) {
       return ForeignKey::NO_ACTION;
     case JJTCASCADE:
       return ForeignKey::CASCADE;
+    case JJTSET_NULL:
+      return ForeignKey::SET_NULL;
     default:
       ABSL_LOG(FATAL) << "Unexpected foreign key action: " << child->toString();
       return ForeignKey::ACTION_UNSPECIFIED;
@@ -2413,6 +2432,20 @@ void VisitDatabaseOptionKeyValNode(const SimpleNode* node, OptionList* options,
     SetOption* option = options->Add();
     option->set_option_name(kScoreVersionOptionName);
     VisitInt64OrNullOptionValNode(value_node, option, errors);
+  } else if (EmulatorFeatureFlags::instance()
+                 .flags()
+                 .enable_default_isolation_level_read_lock_mode &&
+             option_name == kDefaultTransactionIsolationOptionName) {
+    SetOption* option = options->Add();
+    option->set_option_name(kInternalDefaultIsolationLevelOptionName);
+    VisitLowercaseStringOrNullOptionValNode(value_node, option, errors);
+  } else if (EmulatorFeatureFlags::instance()
+                 .flags()
+                 .enable_default_isolation_level_read_lock_mode &&
+             option_name == kDefaultReadLockModeOptionName) {
+    SetOption* option = options->Add();
+    option->set_option_name(kDefaultReadLockModeOptionName);
+    VisitLowercaseStringOrNullOptionValNode(value_node, option, errors);
   } else {
     errors->push_back(absl::StrCat("Option: ", option_name, " is unknown."));
   }
@@ -3048,6 +3081,11 @@ void VisitAlterVectorIndexNode(const SimpleNode* node,
       break;
     case JJTREBUILD:
       alter_vector_index->mutable_rebuild();
+      break;
+    case JJTOPTIONS_CLAUSE:
+      VisitVectorIndexOptionsClause(
+          child, alter_vector_index->mutable_set_options()->mutable_options(),
+          errors);
       break;
     default: {
       errors->push_back(LogicalError(

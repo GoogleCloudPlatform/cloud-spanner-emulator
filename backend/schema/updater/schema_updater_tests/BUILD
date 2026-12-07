@@ -88,6 +88,7 @@ cc_library(
     deps = [
         ":base",
         "//backend/schema/catalog:schema",
+        "//backend/schema/ddl:operations_cc_proto",
         "//backend/schema/graph:schema_node",
         "//backend/schema/printer:print_ddl",
         "//backend/schema/updater:global_schema_names",

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "absl/status/status.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "backend/common/ids.h"
 #include "backend/schema/catalog/column.h"
@@ -71,6 +72,14 @@ class Queue : public SchemaNode {
 
   // Returns the options set on this queue.
   absl::Span<const ddl::SetOption> options() const { return options_; }
+
+  // Returns true if the `disable_send` option is set to true. Sending messages
+  // to the queue is rejected while this is set.
+  bool disable_send() const;
+
+  // Returns true if the `disable_delivery` option is set to true. Receive
+  // queries are still allowed but deliver no messages while this is set.
+  bool disable_delivery() const;
 
   // Returns the backing table of this queue.
   const Table* backing_table() const { return backing_table_; }
@@ -121,6 +130,9 @@ class Queue : public SchemaNode {
 
   absl::Status DeepClone(SchemaGraphEditor* editor,
                          const SchemaNode* orig) override;
+
+  // Returns true if the boolean option named `option_name` is set to true.
+  bool HasBoolOptionSet(absl::string_view option_name) const;
 
   // Validation delegates.
   const std::function<absl::Status(const Queue*, SchemaValidationContext*)>

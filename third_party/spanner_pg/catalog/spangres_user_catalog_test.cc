@@ -306,6 +306,36 @@ TEST(FindTableValuedFunction, FindChangeStreamTVFNotUDF) {
   EXPECT_NE(tvf, nullptr);
 }
 
+TEST(FindFunction, InitializesOutputPointerToNullOnError) {
+  auto catalog = std::make_unique<SpangresUserCatalog>(
+      GetSpangresTestSpannerUserCatalog());
+
+  const googlesql::Function* function =
+      reinterpret_cast<const googlesql::Function*>(1);
+  EXPECT_THAT(
+      catalog->FindFunction({"dbname", "public", "foo_udf_with_inputs"},
+                            &function),
+      StatusIs(absl::StatusCode::kInvalidArgument));
+  EXPECT_EQ(function, nullptr);
+
+  function = reinterpret_cast<const googlesql::Function*>(1);
+  EXPECT_THAT(catalog->FindFunction({"public", "non_existent_udf"}, &function),
+              StatusIs(absl::StatusCode::kNotFound));
+  EXPECT_EQ(function, nullptr);
+}
+
+TEST(FindTableValuedFunction, InitializesOutputPointerToNullOnError) {
+  auto catalog = std::make_unique<SpangresUserCatalog>(
+      GetSpangresTestSpannerUserCatalog());
+
+  const googlesql::TableValuedFunction* tvf =
+      reinterpret_cast<const googlesql::TableValuedFunction*>(1);
+  EXPECT_THAT(
+      catalog->FindTableValuedFunction({"non_existent_tvf"}, &tvf),
+      StatusIs(absl::StatusCode::kNotFound));
+  EXPECT_EQ(tvf, nullptr);
+}
+
 }  // namespace
 }  // namespace spangres
 }  // namespace postgres_translator

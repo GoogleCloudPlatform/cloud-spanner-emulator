@@ -42,6 +42,7 @@
 //
 // clang-format off
 #include "third_party/spanner_pg/src/include/postgres.h"
+#include "third_party/spanner_pg/src/include/pg_config_manual.h"  // IWYU pragma: export
 
 // These headers are generated and we don't bother to copy them into
 // `include/` like PostgreSQL does, so they're found in `backend/`

@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/type.pb.h"
@@ -77,6 +78,20 @@ const ChangeStream* Column::FindChangeStream(
   return *itr;
 }
 
+std::vector<const ChangeStream*>
+Column::change_streams_explicitly_tracking_column() const {
+  std::vector<const ChangeStream*> explicit_change_streams;
+  if (table_ == nullptr) {
+    return explicit_change_streams;
+  }
+  for (const ChangeStream* change_stream : change_streams_) {
+    if (!change_stream->TracksWholeTable(table_->Name())) {
+      explicit_change_streams.push_back(change_stream);
+    }
+  }
+  return explicit_change_streams;
+}
+
 std::string Column::FullName() const {
   if (table_ != nullptr) {
     return absl::StrCat(table_->Name(), ".", name_);
@@ -119,8 +134,6 @@ absl::Status Column::DeepClone(SchemaGraphEditor* editor,
   }
 
   GOOGLESQL_RETURN_IF_ERROR(editor->CloneVector(&change_streams_));
-  GOOGLESQL_RETURN_IF_ERROR(
-      editor->CloneVector(&change_streams_explicitly_tracking_column_));
 
   if (locality_group_) {
     GOOGLESQL_ASSIGN_OR_RETURN(const auto* locality_group_clone,

@@ -84,6 +84,7 @@ class InformationSchemaCatalog : public googlesql::SimpleCatalog {
   inline googlesql::Value DialectBoolValue(bool value);
   googlesql::Value DialectColumnOrdering(const KeyColumn* column);
   inline googlesql::Value DialectTableCatalog();
+  const char* IndexType(const Index* index) const;
   inline std::pair<std::string, std::string>
   GetSchemaAndNameForInformationSchema(std::string table_name);
 

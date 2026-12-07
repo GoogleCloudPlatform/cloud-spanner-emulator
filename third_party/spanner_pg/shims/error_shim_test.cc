@@ -30,7 +30,9 @@
 //------------------------------------------------------------------------------
 
 #include "third_party/spanner_pg/shims/error_shim.h"
+
 #include <cstdint>
+#include <string>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -53,6 +55,8 @@ namespace {
 using ::postgres_translator::function_evaluators::CleanupRegexCache;
 using ::postgres_translator::test::ValidMemoryContext;
 using ::testing::HasSubstr;
+using ::testing::StrEq;
+using ::googlesql_base::testing::IsOkAndHolds;
 using ::googlesql_base::testing::StatusIs;
 
 class ErrorShimTest : public ValidMemoryContext {
@@ -118,6 +122,9 @@ TEST_F(ErrorShimTest, ErrorCodes) {
             absl::StatusCode::kInvalidArgument);
   EXPECT_EQ(PgErrorToCode(ERRCODE_INVALID_TEXT_REPRESENTATION),
             absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(
+      PgErrorToCode(ERRCODE_QUERY_CANCELED),  // NOLINT(misc-include-cleaner)
+      absl::StatusCode::kCancelled);
 }
 
 // Test that the parser works correctly both when it errors and when it runs
@@ -172,6 +179,359 @@ TEST_F(ErrorShimTest, StringToNode) {
 
   EXPECT_EQ(status.status().message(),
             "[ERROR] unrecognized token: \"INVALID\"");
+}
+
+TEST_F(ErrorShimTest, StringToNodeTruncatedAndMalformedInputs) {
+  const char* truncated_inputs[] = {
+      "{",
+      "{RAWSTMT",
+      "{RAWSTMT :stmt <> :stmt_location",
+      "{RAWSTMT :stmt <> :stmt_location 0 :stmt_len",
+      "{A_CONST",
+      "{A_EXPR :kind",
+      "{A_EXPR :kind 0",
+      "{BOOLEXPR",
+      "{BOOLEXPR :boolop",
+      "{ALIAS",
+      "{ALIAS :aliasname",
+      "{INTOCLAUSE :rel <> :colNames <> :accessMethod <> :options <> "
+      ":onCommit",
+      "{RANGETBLENTRY :alias <> :eref <> :rtekind 0 :relid",
+      "{RANGETBLENTRY :alias <> :eref <> :rtekind 0 :relid 1 :relkind",
+      "{RANGETBLENTRY :alias <> :eref <> :rtekind 3 :functions <> "
+      ":funcordinality",
+      "{RANGETBLENTRY :alias <> :eref <> :rtekind 7 :enrname <> :enrtuples",
+      "{ROWMARKCLAUSE :rti",
+      "{PLANNEDSTMT :commandType 1 :queryId",
+      "{PLACEHOLDERVAR :phexpr <>",
+      "{APPENDRELINFO :parent_relid 1 :child_relid 2 :parent_reltype 0 "
+      ":child_reltype 0 :translated_vars <> :num_child_cols 1",
+      "{FETCHSTMT :direction 0 :howMany",
+      "{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 "
+      ":constbyval true :constisnull false :location -1",
+      "{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 "
+      ":constbyval true :constisnull false :location -1 :constvalue",
+      "{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 "
+      ":constbyval true :constisnull true :location -1 :constvalue",
+      "{EXTENSIBLENODE",
+      "{EXTENSIBLENODE :extnodename",
+      "{CUSTOMSCAN :scan.plan.startup_cost 0 :scan.plan.total_cost 0 "
+      ":scan.plan.plan_rows 0 :scan.plan.plan_width 0 "
+      ":scan.plan.parallel_aware false :scan.plan.parallel_safe false "
+      ":scan.plan.async_capable false :scan.plan.plan_node_id 0 "
+      ":scan.plan.targetlist <> :scan.plan.qual <> :scan.plan.lefttree <> "
+      ":scan.plan.righttree <> :scan.plan.initPlan <> "
+      ":scan.plan.extParam (b) :scan.plan.allParam (b) :scan.scanrelid 0 "
+      ":flags 0 :custom_plans <> :custom_exprs <> :custom_private <> "
+      ":custom_scan_tlist <> :custom_relids (b)",
+      "{CUSTOMSCAN :scan.plan.startup_cost 0 :scan.plan.total_cost 0 "
+      ":scan.plan.plan_rows 0 :scan.plan.plan_width 0 "
+      ":scan.plan.parallel_aware false :scan.plan.parallel_safe false "
+      ":scan.plan.async_capable false :scan.plan.plan_node_id 0 "
+      ":scan.plan.targetlist <> :scan.plan.qual <> :scan.plan.lefttree <> "
+      ":scan.plan.righttree <> :scan.plan.initPlan <> "
+      ":scan.plan.extParam (b) :scan.plan.allParam (b) :scan.scanrelid 0 "
+      ":flags 0 :custom_plans <> :custom_exprs <> :custom_private <> "
+      ":custom_scan_tlist <> :custom_relids (b) :methods",
+  };
+
+  for (const char* input : truncated_inputs) {
+    EXPECT_THAT(CheckedPgStringToNode(input),
+                StatusIs(absl::StatusCode::kUnknown,
+                         HasSubstr("unexpected end of node string")))
+        << "Input: " << input;
+  }
+
+  for (const char* input :
+       {"{A_CONST :val", "{A_CONST :val <> :location -1}"}) {
+    EXPECT_THAT(CheckedPgStringToNode(input),
+                StatusIs(absl::StatusCode::kUnknown,
+                         HasSubstr("unexpected null value in A_Const")))
+        << "Input: " << input;
+  }
+
+  EXPECT_THAT(CheckedPgStringToNode("{EXTENSIBLENODE :extnodename <>}"),
+              StatusIs(absl::StatusCode::kUnknown,
+                       HasSubstr("extnodename has to be supplied")));
+
+  EXPECT_THAT(
+      CheckedPgStringToNode(
+          "{CUSTOMSCAN :scan.plan.startup_cost 0 :scan.plan.total_cost 0 "
+          ":scan.plan.plan_rows 0 :scan.plan.plan_width 0 "
+          ":scan.plan.parallel_aware false :scan.plan.parallel_safe false "
+          ":scan.plan.async_capable false :scan.plan.plan_node_id 0 "
+          ":scan.plan.targetlist <> :scan.plan.qual <> "
+          ":scan.plan.lefttree <> :scan.plan.righttree <> "
+          ":scan.plan.initPlan <> :scan.plan.extParam (b) "
+          ":scan.plan.allParam (b) :scan.scanrelid 0 :flags 0 "
+          ":custom_plans <> :custom_exprs <> :custom_private <> "
+          ":custom_scan_tlist <> :custom_relids (b) :methods <>}"),
+      StatusIs(absl::StatusCode::kUnknown,
+               HasSubstr("custom_name has to be supplied")));
+}
+
+TEST_F(ErrorShimTest, StringToNodeTypeConfusionAndInvalidArrayLength) {
+  // RTE_TABLEFUNC (rtekind == 4) with a non-TableFunc node in :tablefunc.
+  EXPECT_THAT(
+      CheckedPgStringToNode(
+          "{RANGETBLENTRY :alias <> :eref <> :rtekind 4 :tablefunc {A_STAR} "
+          ":lateral false :inh false :inFromCl false :securityQuals <> "
+          ":tableHints <>}"),
+      StatusIs(absl::StatusCode::kUnknown,
+               HasSubstr("expected TableFunc node")));
+
+  // MergeJoin with a non-List node in :mergeclauses used to size
+  // :mergeFamilies.
+  EXPECT_THAT(
+      CheckedPgStringToNode(
+          "{MERGEJOIN :join.plan.startup_cost 0 :join.plan.total_cost 0 "
+          ":join.plan.plan_rows 0 :join.plan.plan_width 0 "
+          ":join.plan.parallel_aware false :join.plan.parallel_safe false "
+          ":join.plan.async_capable false :join.plan.plan_node_id 0 "
+          ":join.plan.targetlist <> :join.plan.qual <> :join.plan.lefttree <> "
+          ":join.plan.righttree <> :join.plan.initPlan <> "
+          ":join.plan.extParam (b) :join.plan.allParam (b) :join.jointype 0 "
+          ":join.inner_unique false :join.joinqual <> "
+          ":skip_mark_restore false :mergeclauses {A_STAR} "
+          ":mergeFamilies (1) :mergeCollations <> :mergeStrategies <> "
+          ":mergeNullsFirst <>}"),
+      StatusIs(absl::StatusCode::kUnknown, HasSubstr("expected List node")));
+
+  // Valid MergeJoin cases for checked_list_length() with NIL (<>) and a
+  // non-empty List.
+  GOOGLESQL_EXPECT_OK(CheckedPgStringToNode(
+      "{MERGEJOIN :join.plan.startup_cost 0 :join.plan.total_cost 0 "
+      ":join.plan.plan_rows 0 :join.plan.plan_width 0 "
+      ":join.plan.parallel_aware false :join.plan.parallel_safe false "
+      ":join.plan.async_capable false :join.plan.plan_node_id 0 "
+      ":join.plan.targetlist <> :join.plan.qual <> :join.plan.lefttree <> "
+      ":join.plan.righttree <> :join.plan.initPlan <> "
+      ":join.plan.extParam (b) :join.plan.allParam (b) :join.jointype 0 "
+      ":join.inner_unique false :join.joinqual <> "
+      ":skip_mark_restore false :mergeclauses <> "
+      ":mergeFamilies <> :mergeCollations <> :mergeStrategies <> "
+      ":mergeNullsFirst <>}"));
+  GOOGLESQL_EXPECT_OK(CheckedPgStringToNode(
+      "{MERGEJOIN :join.plan.startup_cost 0 :join.plan.total_cost 0 "
+      ":join.plan.plan_rows 0 :join.plan.plan_width 0 "
+      ":join.plan.parallel_aware false :join.plan.parallel_safe false "
+      ":join.plan.async_capable false :join.plan.plan_node_id 0 "
+      ":join.plan.targetlist <> :join.plan.qual <> :join.plan.lefttree <> "
+      ":join.plan.righttree <> :join.plan.initPlan <> "
+      ":join.plan.extParam (b) :join.plan.allParam (b) :join.jointype 0 "
+      ":join.inner_unique false :join.joinqual <> "
+      ":skip_mark_restore false :mergeclauses ({A_STAR}) "
+      ":mergeFamilies (1) :mergeCollations (1) :mergeStrategies (1) "
+      ":mergeNullsFirst (true)}"));
+
+  // Negative scalar array length in READ_SCALAR_ARRAY.
+  EXPECT_THAT(
+      CheckedPgStringToNode(
+          "{AGG :plan.startup_cost 0 :plan.total_cost 0 :plan.plan_rows 0 "
+          ":plan.plan_width 0 :plan.parallel_aware false "
+          ":plan.parallel_safe false :plan.async_capable false "
+          ":plan.plan_node_id 0 :plan.targetlist <> :plan.qual <> "
+          ":plan.lefttree <> :plan.righttree <> :plan.initPlan <> "
+          ":plan.extParam (b) :plan.allParam (b) :aggstrategy 0 :aggsplit 0 "
+          ":numCols -1 :grpColIdx (1) :grpOperators <> :grpCollations <> "
+          ":numGroups 1 :transitionSpace 0 :aggParams (b) :groupingSets <> "
+          ":chain <>}"),
+      StatusIs(absl::StatusCode::kUnknown,
+               HasSubstr("invalid scalar array length")));
+
+  // Boundary case numCols == 0 in READ_SCALAR_ARRAY.
+  GOOGLESQL_EXPECT_OK(CheckedPgStringToNode(
+      "{AGG :plan.startup_cost 0 :plan.total_cost 0 :plan.plan_rows 0 "
+      ":plan.plan_width 0 :plan.parallel_aware false "
+      ":plan.parallel_safe false :plan.async_capable false "
+      ":plan.plan_node_id 0 :plan.targetlist <> :plan.qual <> "
+      ":plan.lefttree <> :plan.righttree <> :plan.initPlan <> "
+      ":plan.extParam (b) :plan.allParam (b) :aggstrategy 0 :aggsplit 0 "
+      ":numCols 0 :grpColIdx () :grpOperators <> :grpCollations <> "
+      ":numGroups 1 :transitionSpace 0 :aggParams (b) :groupingSets <> "
+      ":chain <>}"));
+}
+
+TEST_F(ErrorShimTest, StringToNodeConstRoundtrip) {
+  // Valid varlena Const roundtrip.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Datum text_datum,
+                       CheckedPgStringToDatum("hello", TEXTOID));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Const * valid_const,
+      CheckedPgMakeConst(TEXTOID, -1, DEFAULT_COLLATION_OID, -1, text_datum,
+                         /*constisnull=*/false, /*constbyval=*/false));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* serialized_const,
+                       CheckedPgNodeToString(valid_const));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(void* deserialized_node,
+                       CheckedPgStringToNode(serialized_const));
+  Const* roundtrip_const = internal::PostgresCastNode(Const, deserialized_node);
+  EXPECT_THAT(CheckedPgTextDatumGetCString(roundtrip_const->constvalue),
+              IsOkAndHolds(StrEq("hello")));
+
+  // Valid byval Const roundtrip.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Const * valid_byval_const,
+      CheckedPgMakeConst(INT4OID, -1, InvalidOid, 4, Int32GetDatum(42),
+                         /*constisnull=*/false, /*constbyval=*/true));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* serialized_byval_const,
+                       CheckedPgNodeToString(valid_byval_const));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(void* deserialized_byval_node,
+                       CheckedPgStringToNode(serialized_byval_const));
+  Const* roundtrip_byval_const =
+      internal::PostgresCastNode(Const, deserialized_byval_node);
+  EXPECT_EQ(DatumGetInt32(roundtrip_byval_const->constvalue), 42);
+
+  // Valid fixed-length pass-by-reference Const (NAMEOID, typlen = 64).
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(Datum name_datum,
+                       CheckedPgStringToDatum("my_name", NAMEOID));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      Const * valid_name_const,
+      CheckedPgMakeConst(NAMEOID, -1, C_COLLATION_OID, NAMEDATALEN, name_datum,
+                         /*constisnull=*/false, /*constbyval=*/false));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* serialized_name_const,
+                       CheckedPgNodeToString(valid_name_const));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(void* deserialized_name_node,
+                       CheckedPgStringToNode(serialized_name_const));
+  Const* roundtrip_name_const =
+      internal::PostgresCastNode(Const, deserialized_name_node);
+  EXPECT_STREQ(NameStr(*DatumGetName(roundtrip_name_const->constvalue)),
+               "my_name");
+
+  // Valid cstring pass-by-reference Const (CSTRINGOID, constlen = -2).
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      void* deserialized_cstring_node,
+      CheckedPgStringToNode(
+          "{CONST :consttype 2275 :consttypmod -1 :constcollid 0 :constlen -2 "
+          ":constbyval false :constisnull false :location 0 "
+          ":constvalue 4 [ 65 66 67 0 ]}"));
+  Const* roundtrip_cstring_const =
+      internal::PostgresCastNode(Const, deserialized_cstring_node);
+  EXPECT_THAT(
+      CheckedPgCStringDatumToCString(roundtrip_cstring_const->constvalue),
+      IsOkAndHolds(StrEq("ABC")));
+
+  // Valid null Const (:constisnull true ... :constvalue <>).
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      void* deserialized_null_node,
+      CheckedPgStringToNode(
+          "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+          ":constbyval false :constisnull true :location 0 :constvalue <>}"));
+  Const* roundtrip_null_const =
+      internal::PostgresCastNode(Const, deserialized_null_node);
+  EXPECT_TRUE(roundtrip_null_const->constisnull);
+}
+
+TEST_F(ErrorShimTest, StringToNodeConstDatumValidation) {
+  // (consttype, constlen, constbyval) mismatches against pg_type catalog.
+  for (const char* input : {
+           "{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 0 "
+           ":constbyval true :constisnull false :location 0 "
+           ":constvalue 4 [ 1 0 0 0 0 0 0 0 ]}",
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen 4 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 4 [ 0 16 0 0 ]}",
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen 8 "
+           ":constbyval true :constisnull false :location 0 "
+           ":constvalue 8 [ 1 0 0 0 0 0 0 0 ]}",
+           "{CONST :consttype 20 :consttypmod -1 :constcollid 0 :constlen 1 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 1 [ 1 ]}",
+       }) {
+    EXPECT_THAT(CheckedPgStringToNode(input),
+                StatusIs(absl::StatusCode::kUnknown,
+                         HasSubstr("Const metadata")))
+        << "Input: " << input;
+  }
+
+  // Fixed-length Const (byval and pass-by-reference) with mismatched datum
+  // length.
+  EXPECT_THAT(
+      CheckedPgStringToNode(
+          "{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 "
+          ":constbyval true :constisnull false :location 0 "
+          ":constvalue 2 [ 1 0 0 0 0 0 0 0 ]}"),
+      StatusIs(absl::StatusCode::kUnknown,
+               HasSubstr("datum length 2 does not match constlen 4")));
+  EXPECT_THAT(
+      CheckedPgStringToNode(
+          "{CONST :consttype 1186 :consttypmod -1 :constcollid 0 :constlen 16 "
+          ":constbyval false :constisnull false :location 0 "
+          ":constvalue 4 [ 1 2 3 4 ]}"),
+      StatusIs(absl::StatusCode::kUnknown,
+               HasSubstr("datum length 4 does not match constlen 16")));
+
+  // Varlena Const with < VARHDRSZ (0 or 2 bytes) or extended header (1-byte
+  // short VARATT_IS_1B, external TOAST VARATT_IS_1B_E, or compressed
+  // VARATT_IS_COMPRESSED).
+  for (const char* input : {
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 0 [ ]}",
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 2 [ 0 0 ]}",
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 1 [ 3 ]}",
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 18 [ 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]}",
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 8 [ 34 0 0 0 251 255 255 63 ]}",
+       }) {
+    EXPECT_THAT(CheckedPgStringToNode(input),
+                StatusIs(absl::StatusCode::kUnknown,
+                         HasSubstr("invalid varlena datum in Const")))
+        << "Input: " << input;
+  }
+
+  // Forged 4-byte varlena header claiming 1024 bytes inside a 4-byte buffer.
+  EXPECT_THAT(
+      CheckedPgStringToNode(
+          "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+          ":constbyval false :constisnull false :location 0 "
+          ":constvalue 4 [ 0 16 0 0 ]}"),
+      StatusIs(absl::StatusCode::kUnknown,
+               HasSubstr("varlena header size 1024 does not match datum "
+                         "length 4")));
+
+  // C-string pass-by-reference Const without NUL terminator or embedded NUL.
+  for (const char* input : {
+           "{CONST :consttype 2275 :consttypmod -1 :constcollid 0 :constlen -2 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 3 [ 65 66 67 ]}",
+           "{CONST :consttype 2275 :consttypmod -1 :constcollid 0 :constlen -2 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 3 [ 65 0 0 ]}",
+       }) {
+    EXPECT_THAT(CheckedPgStringToNode(input),
+                StatusIs(absl::StatusCode::kUnknown,
+                         HasSubstr("invalid cstring datum length 3")))
+        << "Input: " << input;
+  }
+
+  // Excessive allocation size (> MaxAllocSize), truncated 512 MB varlena, and
+  // mid-array truncated datums.
+  for (const char* input : {
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 1073741824 [ 0 ]}",
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 536870912 [",
+           "{CONST :consttype 23 :consttypmod -1 :constcollid 0 :constlen 4 "
+           ":constbyval true :constisnull false :location 0 "
+           ":constvalue 4 [ 1 2",
+           "{CONST :consttype 25 :consttypmod -1 :constcollid 100 :constlen -1 "
+           ":constbyval false :constisnull false :location 0 "
+           ":constvalue 2 [ 1    ",
+       }) {
+    EXPECT_THAT(CheckedPgStringToNode(input),
+                StatusIs(absl::StatusCode::kUnknown,
+                         HasSubstr("unexpected end of node string")))
+        << "Input: " << input;
+  }
 }
 
 TEST_F(ErrorShimTest, InvalidStringToByteaErrors) {

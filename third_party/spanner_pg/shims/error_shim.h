@@ -56,6 +56,9 @@ absl::StatusOr<Query*> CheckedPgParseAnalyze(RawStmt* raw_stmt, const char* sql,
 absl::StatusOr<Query*> CheckedPgParseAnalyzeVarparams(
     RawStmt* raw_stmt, const char* sql, Oid** param_types, int* num_params,
     QueryEnvironment* query_env = NULL);
+absl::StatusOr<Query*> CheckedPgParseAnalyzeFunctionBody(
+    RawStmt* raw_stmt, const char* sql, Oid** param_types, int* num_params,
+    QueryEnvironment* query_env = NULL);
 absl::StatusOr<void*> CheckedPgStringToNode(const char* data);
 absl::StatusOr<char*> CheckedPgNodeToString(const void* obj);
 absl::StatusOr<char*> CheckedPgPrettyFormatNodeDump(const char* dump);

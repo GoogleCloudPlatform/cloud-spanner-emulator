@@ -32,6 +32,7 @@
 #include <memory>
 
 #include "googlesql/public/analyzer_options.h"
+#include "googlesql/public/types/type_factory.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -77,8 +78,9 @@ absl::Status RunQuery(const std::string& sql) {
   GOOGLESQL_ASSIGN_OR_RETURN(pg_query, AnalyzeFromPostgresForTest(sql, pg_parse_tree,
                                                         analyzer_options));
 
+  googlesql::TypeFactory type_factory;
   auto transformer = std::make_unique<ForwardTransformer>(
-      catalog_adapter_holder->ReleaseCatalogAdapter());
+      catalog_adapter_holder->ReleaseCatalogAdapter(), &type_factory);
 
   std::unique_ptr<googlesql::ResolvedStatement> gsql_statement;
   GOOGLESQL_ASSIGN_OR_RETURN(gsql_statement,
@@ -109,6 +111,168 @@ TEST_F(UnsupportedQueryTest, CastToInt4) {
   ExpectQueryError("select cast(key as int4) from keyvalue",
                    absl::StatusCode::kInvalidArgument,
                    "cannot cast type bigint to integer");
+}
+
+TEST_F(UnsupportedQueryTest, JoinUnsupportedTableFunction) {
+  ExpectQueryError("select * from keyvalue cross join current_date",
+                   absl::StatusCode::kInvalidArgument,
+                   "Unsupported function call in FROM clause");
+  ExpectQueryError(
+      "select * from keyvalue cross join unnest(array[1, 2], array[3, 4])",
+      absl::StatusCode::kInvalidArgument,
+      "UNNEST of multiple arrays and ROWS FROM expressions are not supported");
+}
+
+TEST_F(UnsupportedQueryTest, AnySomeAllWithNonArrayLiteralOrColumnExpression) {
+  ExpectQueryError(
+      "select 1 = any(case when true then array[1, 2] else array[3, 4] end)",
+      absl::StatusCode::kInvalidArgument,
+      "ANY, SOME, and IN expressions are only supported with array "
+      "constructors (ARRAY[]), column references, or query parameters");
+  ExpectQueryError(
+      "select 1 = some(case when true then array[1, 2] else array[3, 4] end)",
+      absl::StatusCode::kInvalidArgument,
+      "ANY, SOME, and IN expressions are only supported with array "
+      "constructors (ARRAY[]), column references, or query parameters");
+  ExpectQueryError(
+      "select 1 <> all(case when true then array[1, 2] else array[3, 4] end)",
+      absl::StatusCode::kInvalidArgument,
+      "ANY, SOME, and IN expressions are only supported with array "
+      "constructors (ARRAY[]), column references, or query parameters");
+  ExpectQueryError(
+      "select 1 = all(case when true then array[1, 2] else array[3, 4] end)",
+      absl::StatusCode::kInvalidArgument,
+      "ALL expressions are only supported with array constructors (ARRAY[]), "
+      "column references, or query parameters");
+}
+
+TEST_F(UnsupportedQueryTest,
+       InsertSelectIntoGeneratedColumnOnConflictDoUpdate) {
+  ExpectQueryError(
+      "insert into generated_columns (a, b) select 1, 2 on conflict (a) do "
+      "update set a = excluded.a",
+      absl::StatusCode::kInvalidArgument,
+      "Cannot insert into column \"b\", which is a non-writable column");
+}
+
+TEST_F(UnsupportedQueryTest, JsonIsPredicateUnsupported) {
+  ExpectQueryError("SELECT '{}' IS JSON", absl::StatusCode::kInvalidArgument,
+                   "Unsupported PostgreSQL expression type: JsonIsPredicate");
+  ExpectQueryError("SELECT CASE WHEN '{}' IS JSON THEN 1 END",
+                   absl::StatusCode::kInvalidArgument,
+                   "Unsupported PostgreSQL expression type: JsonIsPredicate");
+  ExpectQueryError("SELECT CASE true WHEN '{}' IS JSON THEN 1 END",
+                   absl::StatusCode::kInvalidArgument,
+                   "Unsupported PostgreSQL expression type: JsonIsPredicate");
+  ExpectQueryError("SELECT 1 FROM keyvalue WHERE '{}' IS JSON",
+                   absl::StatusCode::kInvalidArgument,
+                   "Unsupported PostgreSQL expression type: JsonIsPredicate");
+  ExpectQueryError("SELECT 1 FROM keyvalue HAVING '{}' IS JSON",
+                   absl::StatusCode::kInvalidArgument,
+                   "Unsupported PostgreSQL expression type: JsonIsPredicate");
+  ExpectQueryError("SELECT ('{}' IS JSON) IN (true, false)",
+                   absl::StatusCode::kInvalidArgument,
+                   "Unsupported PostgreSQL expression type: JsonIsPredicate");
+  ExpectQueryError("SELECT ('{}' IS JSON)::varchar(10)",
+                   absl::StatusCode::kInvalidArgument,
+                   "Unsupported PostgreSQL expression type: JsonIsPredicate");
+  ExpectQueryError("DELETE FROM keyvalue WHERE '{}' IS JSON",
+                   absl::StatusCode::kInvalidArgument,
+                   "Unsupported PostgreSQL expression type: JsonIsPredicate");
+  ExpectQueryError("UPDATE keyvalue SET value = 'a' WHERE '{}' IS JSON",
+                   absl::StatusCode::kInvalidArgument,
+                   "Unsupported PostgreSQL expression type: JsonIsPredicate");
+}
+
+TEST_F(UnsupportedQueryTest, JsonConstructorExprUnsupported) {
+  ExpectQueryError(
+      "SELECT json_object('a': 1)", absl::StatusCode::kInvalidArgument,
+      "Unsupported PostgreSQL expression type: JsonConstructorExpr");
+  ExpectQueryError(
+      "SELECT json_array(1, 2)", absl::StatusCode::kInvalidArgument,
+      "Unsupported PostgreSQL expression type: JsonConstructorExpr");
+  ExpectQueryError(
+      "SELECT CASE '{}' WHEN json_object()::text THEN 1 END",
+      absl::StatusCode::kInvalidArgument,
+      "Unsupported PostgreSQL expression type: JsonConstructorExpr");
+  ExpectQueryError(
+      "SELECT json_object(RETURNING jsonb) = ANY(ARRAY['{}'::jsonb])",
+      absl::StatusCode::kInvalidArgument,
+      "Unsupported PostgreSQL expression type: JsonConstructorExpr");
+  ExpectQueryError(
+      "SELECT count(*) FROM keyvalue GROUP BY key "
+      "ORDER BY json_object()::text",
+      absl::StatusCode::kInvalidArgument,
+      "Unsupported PostgreSQL expression type: JsonConstructorExpr");
+  ExpectQueryError(
+      "DELETE FROM keyvalue WHERE json_object() IS NOT NULL",
+      absl::StatusCode::kInvalidArgument,
+      "Unsupported PostgreSQL expression type: JsonConstructorExpr");
+}
+
+TEST_F(UnsupportedQueryTest, CastFunctionNonConstantOrNullArgs) {
+  // Non-constant typmod (Param, OpExpr, FuncExpr)
+  ExpectQueryError("select pg_catalog.\"numeric\"(1.5, $1::int4)",
+                   absl::StatusCode::kInvalidArgument,
+                   "Cast function typmod argument must be a constant.");
+  ExpectQueryError("select pg_catalog.\"numeric\"(1.5, $1::int4 + $2::int4)",
+                   absl::StatusCode::kInvalidArgument,
+                   "Cast function typmod argument must be a constant.");
+  ExpectQueryError("select pg_catalog.\"numeric\"(1.5, '1'::int4 + '2'::int4)",
+                   absl::StatusCode::kInvalidArgument,
+                   "Cast function typmod argument must be a constant.");
+  ExpectQueryError("select pg_catalog.\"numeric\"(1.5, abs($1::int4))",
+                   absl::StatusCode::kInvalidArgument,
+                   "Cast function typmod argument must be a constant.");
+  ExpectQueryError("select \"varchar\"(value, $1::int4, true) from keyvalue",
+                   absl::StatusCode::kInvalidArgument,
+                   "Cast function typmod argument must be a constant.");
+  ExpectQueryError(
+      "select \"timestamptz\"(timestamp_value, $1::int4) from "
+      "\"AllSpangresTypes\"",
+      absl::StatusCode::kInvalidArgument,
+      "Cast function typmod argument must be a constant.");
+
+  // Non-constant explicit_cast flag (Var, OpExpr, Param)
+  ExpectQueryError(
+      "select \"varchar\"(string_value, '10'::int4, bool_value) from "
+      "\"AllSpangresTypes\"",
+      absl::StatusCode::kInvalidArgument,
+      "Cast function explicit cast flag argument must be a constant.");
+  ExpectQueryError(
+      "select \"varchar\"(value, '10'::int4, key = 1) from keyvalue",
+      absl::StatusCode::kInvalidArgument,
+      "Cast function explicit cast flag argument must be a constant.");
+  ExpectQueryError(
+      "select \"varchar\"(value, '10'::int4, $1::bool) from keyvalue",
+      absl::StatusCode::kInvalidArgument,
+      "Cast function explicit cast flag argument must be a constant.");
+
+  // Null constant typmod or explicit_cast flag (typed and untyped NULL)
+  ExpectQueryError("select pg_catalog.\"numeric\"(1.5, NULL::int4)",
+                   absl::StatusCode::kInvalidArgument,
+                   "Cast function typmod argument cannot be null.");
+  ExpectQueryError("select pg_catalog.\"numeric\"(1.5, NULL)",
+                   absl::StatusCode::kInvalidArgument,
+                   "Cast function typmod argument cannot be null.");
+  ExpectQueryError("select \"varchar\"(value, NULL::int4, true) from keyvalue",
+                   absl::StatusCode::kInvalidArgument,
+                   "Cast function typmod argument cannot be null.");
+  ExpectQueryError(
+      "select \"varchar\"(value, '10'::int4, NULL::bool) from keyvalue",
+      absl::StatusCode::kInvalidArgument,
+      "Cast function explicit cast flag argument cannot be null.");
+  ExpectQueryError(
+      "select \"varchar\"(value, '10'::int4, NULL) from keyvalue",
+      absl::StatusCode::kInvalidArgument,
+      "Cast function explicit cast flag argument cannot be null.");
+
+  // Valid constant typmod on an unsupported type still returns kUnimplemented.
+  ExpectQueryError(
+      "select \"timestamptz\"(timestamp_value, '6'::int4) from "
+      "\"AllSpangresTypes\"",
+      absl::StatusCode::kUnimplemented,
+      "Casts with a typmod are generally not supported.");
 }
 
 }  // namespace

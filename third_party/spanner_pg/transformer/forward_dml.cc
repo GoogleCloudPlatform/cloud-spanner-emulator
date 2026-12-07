@@ -153,6 +153,11 @@ absl::Status ForwardTransformer::CheckForUnsupportedOnConflictClause(
     VarIndexScope* scope, bool is_ignore_mode) {
   GOOGLESQL_RET_CHECK_NE(query.onConflict, nullptr);
   OnConflictExpr* expr = query.onConflict;
+  if (expr->arbiterWhere != nullptr) {
+    return absl::UnimplementedError(
+        "WHERE clause in the ON CONFLICT target ('ON CONFLICT (...) WHERE "
+        "...') is not supported");
+  }
 
   //
   // Check that the conflict target columns are primary key columns.
@@ -167,7 +172,10 @@ absl::Status ForwardTransformer::CheckForUnsupportedOnConflictClause(
   }
   std::unordered_set<std::string> key_columns_in_conflict_target;
   for (InferenceElem* elem : StructList<InferenceElem*>(expr->arbiterElems)) {
-    GOOGLESQL_RET_CHECK_EQ(nodeTag(elem->expr), NodeTag::T_Var);
+    if (elem->expr == nullptr || nodeTag(elem->expr) != NodeTag::T_Var) {
+      return absl::UnimplementedError(
+          "Expressions in ON CONFLICT target are not supported");
+    }
     GOOGLESQL_ASSIGN_OR_RETURN(
         googlesql::ResolvedColumn column,
         GetResolvedColumn(
@@ -430,10 +438,18 @@ ForwardTransformer::BuildGsqlOnConflictClauseForInsertDML(
   VarIndexScope on_conflict_scope = *target_table_scope;
 
   // 1. Get conflict target columns. Duplicate columns should be ignored.
+  if (on_conflict->arbiterWhere != nullptr) {
+    return absl::UnimplementedError(
+        "WHERE clause in the ON CONFLICT target ('ON CONFLICT (...) WHERE "
+        "...') is not supported");
+  }
   absl::flat_hash_set<std::string> visited_column_names;
   for (InferenceElem* elem :
        StructList<InferenceElem*>(on_conflict->arbiterElems)) {
-    GOOGLESQL_RET_CHECK_EQ(nodeTag(elem->expr), NodeTag::T_Var);
+    if (elem->expr == nullptr || nodeTag(elem->expr) != NodeTag::T_Var) {
+      return absl::UnimplementedError(
+          "Expressions in ON CONFLICT target are not supported");
+    }
     GOOGLESQL_ASSIGN_OR_RETURN(
         googlesql::ResolvedColumn column,
         GetResolvedColumn(
@@ -455,7 +471,6 @@ ForwardTransformer::BuildGsqlOnConflictClauseForInsertDML(
   // 2. Alternative to conflict target columns, constraint name can be
   // specified.
   // TODO: Support ON CONFLICT ON CONSTRAINT.
-  std::string unique_constraint_name;
   if (on_conflict->constraint != 0) {
     GOOGLESQL_RET_CHECK_EQ(on_conflict->arbiterElems->length, 0);
     return absl::UnimplementedError(
@@ -514,7 +529,7 @@ ForwardTransformer::BuildGsqlOnConflictClauseForInsertDML(
     } else {
       return absl::UnimplementedError(absl::StrCat(
           "Node type ",
-          NodeTagToNodeString(nodeTag(&on_conflict->onConflictWhere)),
+          NodeTagToNodeString(nodeTag(on_conflict->onConflictWhere)),
           " is unsupported in ON CONFLICT clauses."));
     }
   }
@@ -761,7 +776,10 @@ ForwardTransformer::BuildPartialGsqlResolvedInsertStmt(const Query& query) {
         // There is an unwritable column in the INSERT list.
         // If this is an INSERT...SELECT statement, return an error immediately
         // because INSERT...SELECT cannot generate DEFAULT values.
-        if ((rte_count == 2 || rte_count == 4) &&
+        // For INSERT...SELECT, query.rtable has 2 entries (target table and
+        // RTE_SUBQUERY), or 3 entries when ON CONFLICT DO UPDATE adds the
+        // `excluded` pseudo-relation RTE.
+        if ((rte_count == 2 || (rte_count == 3 && is_insert_or_update)) &&
             rt_fetch(2, query.rtable)->rtekind == RTE_SUBQUERY) {
           return absl::InvalidArgumentError(
               absl::StrFormat("Cannot insert into column \"%s\", which is a "
@@ -1000,7 +1018,7 @@ ForwardTransformer::BuildGsqlWhereClauseExprForDML(
                                          var_index_scope, "WHERE clause");
     } else {
       return absl::UnimplementedError(absl::StrCat(
-          "Node type ", NodeTagToNodeString(nodeTag(&pg_where_clause)),
+          "Node type ", NodeTagToNodeString(nodeTag(pg_where_clause)),
           " is unsupported in WHERE clauses."));
     }
   }

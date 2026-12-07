@@ -1793,7 +1793,13 @@ INSTANTIATE_TEST_SUITE_P(
 
         PGScalarFunctionTestCase{kPGQuoteIdentFunctionName,
                                  {googlesql::values::String("test")},
-                                 googlesql::values::String("\"test\"")},
+                                 googlesql::values::String("test")},
+        PGScalarFunctionTestCase{kPGQuoteIdentFunctionName,
+                                 {googlesql::values::String("select")},
+                                 googlesql::values::String("\"select\"")},
+        PGScalarFunctionTestCase{kPGQuoteIdentFunctionName,
+                                 {googlesql::values::String("a\"b")},
+                                 googlesql::values::String("\"a\"\"b\"")},
         PGScalarFunctionTestCase{
             kPGQuoteIdentFunctionName, {kNullStringValue}, kNullStringValue},
 
@@ -2518,6 +2524,205 @@ TEST_F(EmulatorFunctionsTest, PGJsonbObjectKeysFunction) {
               IsOkAndHolds(googlesql::values::StringArray({"a"})));
 }
 
+TEST_F(EmulatorFunctionsTest, PGApproxDistanceFunctions) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value options_jsonb,
+      CreatePgJsonbValueWithMemoryContext("{\"num_leaves_to_search\": 10}"));
+  googlesql::Value null_jsonb = CreatePgJsonbNullValue();
+
+  // --- pg.approx_cosine_distance ---
+  const googlesql::Function* cosine_fn =
+      functions_["pg.approx_cosine_distance"].get();
+  ASSERT_NE(cosine_fn, nullptr)
+      << "Function not found: pg.approx_cosine_distance";
+  ASSERT_GE(cosine_fn->signatures().size(), 2);
+
+  // Signature 0: FLOAT32 (FloatArray)
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(evaluator_, (cosine_fn->GetFunctionEvaluatorFactory())(
+                                       cosine_fn->signatures()[0]));
+  // 3-arg call with options
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::FloatArray({1.0f, 0.0f}),
+           googlesql::values::FloatArray({0.0f, 1.0f}), options_jsonb})),
+      IsOkAndHolds(googlesql::values::Double(1.0)));
+  // 2-arg call without options
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::FloatArray({1.0f, 0.0f}),
+           googlesql::values::FloatArray({0.0f, 1.0f})})),
+      IsOkAndHolds(googlesql::values::Double(1.0)));
+  // NULL options
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::FloatArray({1.0f, 0.0f}),
+                   googlesql::values::FloatArray({0.0f, 1.0f}), null_jsonb})),
+              IsOkAndHolds(googlesql::values::NullDouble()));
+  // NULL vector1
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::Null(googlesql::types::FloatArrayType()),
+           googlesql::values::FloatArray({0.0f, 1.0f}), options_jsonb})),
+      IsOkAndHolds(googlesql::values::NullDouble()));
+
+  // Signature 1: FLOAT64 (DoubleArray)
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(evaluator_, (cosine_fn->GetFunctionEvaluatorFactory())(
+                                       cosine_fn->signatures()[1]));
+  // 3-arg call with options
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::DoubleArray({1.0, 0.0}),
+                   googlesql::values::DoubleArray({0.0, 1.0}), options_jsonb})),
+              IsOkAndHolds(googlesql::values::Double(1.0)));
+  // 2-arg call without options
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::DoubleArray({1.0, 0.0}),
+                   googlesql::values::DoubleArray({0.0, 1.0})})),
+              IsOkAndHolds(googlesql::values::Double(1.0)));
+  // NULL vector2
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::DoubleArray({1.0, 0.0}),
+                   googlesql::values::Null(googlesql::types::DoubleArrayType()),
+                   options_jsonb})),
+              IsOkAndHolds(googlesql::values::NullDouble()));
+
+  // Error cases: cosine zero vector, dimension mismatch, NULL array element
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::DoubleArray({0.0, 0.0}),
+           googlesql::values::DoubleArray({1.0, 0.0}), options_jsonb})),
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr("zero vector")));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::DoubleArray({1.0}),
+           googlesql::values::DoubleArray({1.0, 0.0}), options_jsonb})),
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr("Array length mismatch")));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value double_array_with_null,
+      googlesql::Value::MakeArray(
+          googlesql::types::DoubleArrayType(),
+          {googlesql::values::Double(1.0), googlesql::values::NullDouble()}));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {double_array_with_null,
+           googlesql::values::DoubleArray({1.0, 0.0}), options_jsonb})),
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr("NULL array element")));
+
+  // --- pg.approx_dot_product ---
+  const googlesql::Function* dot_fn = functions_["pg.approx_dot_product"].get();
+  ASSERT_NE(dot_fn, nullptr) << "Function not found: pg.approx_dot_product";
+  ASSERT_GE(dot_fn->signatures().size(), 2);
+
+  // Signature 0: FLOAT32 (FloatArray)
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(evaluator_, (dot_fn->GetFunctionEvaluatorFactory())(
+                                       dot_fn->signatures()[0]));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::FloatArray({1.0f, 2.0f}),
+           googlesql::values::FloatArray({3.0f, 4.0f}), options_jsonb})),
+      IsOkAndHolds(googlesql::values::Double(11.0)));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::FloatArray({1.0f, 2.0f}),
+           googlesql::values::FloatArray({3.0f, 4.0f})})),
+      IsOkAndHolds(googlesql::values::Double(11.0)));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::FloatArray({1.0f, 2.0f}),
+           googlesql::values::FloatArray({3.0f, 4.0f}), null_jsonb})),
+      IsOkAndHolds(googlesql::values::NullDouble()));
+
+  // Signature 1: FLOAT64 (DoubleArray)
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(evaluator_, (dot_fn->GetFunctionEvaluatorFactory())(
+                                       dot_fn->signatures()[1]));
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::DoubleArray({1.0, 2.0}),
+                   googlesql::values::DoubleArray({3.0, 4.0}), options_jsonb})),
+              IsOkAndHolds(googlesql::values::Double(11.0)));
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::DoubleArray({1.0, 2.0}),
+                   googlesql::values::DoubleArray({3.0, 4.0})})),
+              IsOkAndHolds(googlesql::values::Double(11.0)));
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::Null(googlesql::types::DoubleArrayType()),
+                   googlesql::values::DoubleArray({3.0, 4.0}), options_jsonb})),
+              IsOkAndHolds(googlesql::values::NullDouble()));
+
+  // Dot product error cases: dimension mismatch, NULL array element
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::DoubleArray({1.0}),
+           googlesql::values::DoubleArray({3.0, 4.0}), options_jsonb})),
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr("Array length mismatch")));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {double_array_with_null,
+           googlesql::values::DoubleArray({3.0, 4.0}), options_jsonb})),
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr("NULL array element")));
+
+  // --- pg.approx_euclidean_distance ---
+  const googlesql::Function* euclidean_fn =
+      functions_["pg.approx_euclidean_distance"].get();
+  ASSERT_NE(euclidean_fn, nullptr)
+      << "Function not found: pg.approx_euclidean_distance";
+  ASSERT_GE(euclidean_fn->signatures().size(), 2);
+
+  // Signature 0: FLOAT32 (FloatArray)
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      evaluator_, (euclidean_fn->GetFunctionEvaluatorFactory())(
+                      euclidean_fn->signatures()[0]));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::FloatArray({0.0f, 0.0f}),
+           googlesql::values::FloatArray({3.0f, 4.0f}), options_jsonb})),
+      IsOkAndHolds(googlesql::values::Double(5.0)));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::FloatArray({0.0f, 0.0f}),
+           googlesql::values::FloatArray({3.0f, 4.0f})})),
+      IsOkAndHolds(googlesql::values::Double(5.0)));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::FloatArray({0.0f, 0.0f}),
+           googlesql::values::FloatArray({3.0f, 4.0f}), null_jsonb})),
+      IsOkAndHolds(googlesql::values::NullDouble()));
+
+  // Signature 1: FLOAT64 (DoubleArray)
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      evaluator_, (euclidean_fn->GetFunctionEvaluatorFactory())(
+                      euclidean_fn->signatures()[1]));
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::DoubleArray({0.0, 0.0}),
+                   googlesql::values::DoubleArray({3.0, 4.0}), options_jsonb})),
+              IsOkAndHolds(googlesql::values::Double(5.0)));
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::DoubleArray({0.0, 0.0}),
+                   googlesql::values::DoubleArray({3.0, 4.0})})),
+              IsOkAndHolds(googlesql::values::Double(5.0)));
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan(
+                  {googlesql::values::FloatArray({0.0f, 0.0f}),
+                   googlesql::values::Null(googlesql::types::FloatArrayType()),
+                   options_jsonb})),
+              IsOkAndHolds(googlesql::values::NullDouble()));
+
+  // Euclidean distance error cases: dimension mismatch, NULL array element
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::DoubleArray({0.0}),
+           googlesql::values::DoubleArray({3.0, 4.0}), options_jsonb})),
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr("Array length mismatch")));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {double_array_with_null,
+           googlesql::values::DoubleArray({3.0, 4.0}), options_jsonb})),
+      StatusIs(absl::StatusCode::kOutOfRange,
+               HasSubstr("NULL array element")));
+}
+
 TEST_F(EmulatorFunctionsTest, PGJsonbMutatorFunctions) {
   GOOGLESQL_ASSERT_OK_AND_ASSIGN(
       googlesql::Value pg_jsonb_array,
@@ -2726,14 +2931,60 @@ TEST_F(EmulatorFunctionsTest, PGJsonbMutatorFunctions) {
       StatusIs(absl::StatusCode::kInvalidArgument,
                HasSubstr("cannot replace existing key")));
 
-  // Test INT64_MIN to ensure the `-index` bounds check doesn't overflow
+  // Test INT32_MIN to ensure the `-index` bounds check doesn't overflow
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {pg_jsonb_array, googlesql::values::Int64(1),
+           googlesql::values::Int64(std::numeric_limits<int32_t>::min()),
+           CreatePgJsonbValueOrDie("1")})),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("is out of range")));
+
+  // Test indices outside int32_t range on an existing array
   EXPECT_THAT(
       evaluator_(absl::MakeConstSpan(
           {pg_jsonb_array, googlesql::values::Int64(1),
            googlesql::values::Int64(std::numeric_limits<int64_t>::min()),
            CreatePgJsonbValueOrDie("1")})),
       StatusIs(absl::StatusCode::kInvalidArgument,
-               HasSubstr("is out of range")));
+               HasSubstr("is not an integer")));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {pg_jsonb_array, googlesql::values::Int64(1),
+           googlesql::values::Int64(
+               int64_t{std::numeric_limits<int32_t>::min()} - 1),
+           CreatePgJsonbValueOrDie("1")})),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("is not an integer")));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {pg_jsonb_array, googlesql::values::Int64(1),
+           googlesql::values::Int64(
+               int64_t{std::numeric_limits<int32_t>::max()} + 1),
+           CreatePgJsonbValueOrDie("1")})),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("is not an integer")));
+
+  // Test multi-level creation where intermediate node key is outside int32_t
+  // range (should create an object, not an array)
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {pg_jsonb_object, googlesql::values::Int64(2),
+           googlesql::values::String("new_obj"),
+           googlesql::values::Int64(
+               int64_t{std::numeric_limits<int32_t>::min()} - 1),
+           CreatePgJsonbValueOrDie("1")})),
+      IsOkAndHolds(CreatePgJsonbValueOrDie(
+          R"({"a": 1, "b": 2, "new_obj": {"-2147483649": 1}})")));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {pg_jsonb_object, googlesql::values::Int64(2),
+           googlesql::values::String("new_obj"),
+           googlesql::values::Int64(
+               int64_t{std::numeric_limits<int32_t>::max()} + 1),
+           CreatePgJsonbValueOrDie("1")})),
+      IsOkAndHolds(CreatePgJsonbValueOrDie(
+          R"({"a": 1, "b": 2, "new_obj": {"2147483648": 1}})")));
 
   // Test multi-level creation where intermediate nodes are missing
   EXPECT_THAT(evaluator_(absl::MakeConstSpan(
@@ -4248,6 +4499,15 @@ TEST_F(EvalToJsonbTest, StringInput) {
   EXPECT_THAT(evaluator_, StringToJsonb("例子", R"("例子")"));
   EXPECT_THAT(evaluator_,
               StringToJsonb("{\"a\":      1}", "\"{\\\"a\\\":      1}\""));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan({googlesql::values::String("\xc3")})),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("invalid byte sequence for encoding \"UTF8\": 0xc3")));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::String(absl::string_view("a\0b", 3))})),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("invalid byte sequence for encoding \"UTF8\": 0x00")));
 }
 
 MATCHER_P2(BytesToJsonb, input, expected_string, "") {
@@ -4419,6 +4679,16 @@ TEST_F(EvalToJsonbTest, ArrayInput) {
                              CreatePgOidValue(
                                  std::numeric_limits<uint32_t>::max()).value()
                             }).value(), "[0, 4294967295]"));
+  EXPECT_THAT(
+      evaluator_(
+          absl::MakeConstSpan({googlesql::values::StringArray({"\xc3"})})),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("invalid byte sequence for encoding \"UTF8\": 0xc3")));
+  EXPECT_THAT(
+      evaluator_(absl::MakeConstSpan(
+          {googlesql::values::StringArray({std::string("a\0b", 3)})})),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("invalid byte sequence for encoding \"UTF8\": 0x00")));
 }
 
 class EvalJsonbSubscriptText : public EmulatorFunctionsTest {
@@ -5001,7 +5271,7 @@ TEST_P(EvalLeastGreatestTest, TestEvalLeastGreatest) {
       googlesql::types::BoolType(), googlesql::types::BytesType(),
       googlesql::types::StringType(), googlesql::types::DateType(),
       googlesql::types::FloatType(), googlesql::types::TimestampType(),
-      googlesql::types::IntervalType(),
+      googlesql::types::IntervalType(), spangres::datatypes::GetPgJsonbType(),
   };
 
   absl::flat_hash_map<std::string, googlesql::FunctionEvaluator>
@@ -5293,6 +5563,27 @@ INSTANTIATE_TEST_SUITE_P(
               kNullIntervalValue,
           },
           googlesql::types::IntervalType()->DebugString(),
+          0,
+          0,
+          absl::StatusCode::kOk},
+         {"JsonbValues",
+          {CreatePgJsonbValueOrDie("10"), CreatePgJsonbValueOrDie("2"),
+           CreatePgJsonbValueOrDie(R"({"a": 1})"),
+           CreatePgJsonbValueOrDie("[]")},
+          spangres::datatypes::GetPgJsonbType()->DebugString(),
+          3,
+          2,
+          absl::StatusCode::kOk},
+         {"JsonbValuesWithNull",
+          {CreatePgJsonbNullValue(), CreatePgJsonbValueOrDie("10"),
+           CreatePgJsonbValueOrDie("2"), CreatePgJsonbNullValue()},
+          spangres::datatypes::GetPgJsonbType()->DebugString(),
+          2,
+          1,
+          absl::StatusCode::kOk},
+         {"JsonbValuesOnlyNull",
+          {CreatePgJsonbNullValue(), CreatePgJsonbNullValue()},
+          spangres::datatypes::GetPgJsonbType()->DebugString(),
           0,
           0,
           absl::StatusCode::kOk},

@@ -26,6 +26,7 @@
 
 #include "absl/log/check.h"
 #include "absl/memory/memory.h"
+#include "absl/strings/match.h"
 #include "backend/common/ids.h"
 #include "backend/schema/catalog/change_stream.h"
 #include "backend/schema/catalog/check_constraint.h"
@@ -232,13 +233,6 @@ class Table::Editor {
     return *this;
   }
 
-  Editor& add_change_stream_explicitly_tracking_table(
-      const ChangeStream* change_stream) {
-    instance_->change_streams_explicitly_tracking_table_.push_back(
-        change_stream);
-    return *this;
-  }
-
   Editor& remove_change_stream(const ChangeStream* change_stream) {
     auto itr = std::find_if(
         instance_->change_streams_.begin(), instance_->change_streams_.end(),
@@ -248,16 +242,6 @@ class Table::Editor {
         });
     if (itr != instance_->change_streams_.end()) {
       instance_->change_streams_.erase(itr);
-    }
-    auto itr_2 = std::find_if(
-        instance_->change_streams_explicitly_tracking_table_.begin(),
-        instance_->change_streams_explicitly_tracking_table_.end(),
-        [change_stream](const auto& change_stream_element) {
-          return absl::EqualsIgnoreCase(change_stream->Name(),
-                                        change_stream_element->Name());
-        });
-    if (itr_2 != instance_->change_streams_explicitly_tracking_table_.end()) {
-      instance_->change_streams_explicitly_tracking_table_.erase(itr_2);
     }
     return *this;
   }

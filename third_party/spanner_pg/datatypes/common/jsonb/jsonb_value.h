@@ -33,6 +33,7 @@
 #ifndef DATATYPES_COMMON_JSONB_JSONB_VALUE_H_
 #define DATATYPES_COMMON_JSONB_JSONB_VALUE_H_
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -43,6 +44,7 @@
 #include <variant>
 #include <vector>
 
+#include "absl/hash/hash.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/cord.h"
@@ -316,6 +318,24 @@ class PgJsonbValue {
   // tree_nodes_ vector is maintained for the lifetime of all PgJsonbValues.
   void SetValue(const PgJsonbValue& value);
 
+  NodeType GetNodeType() const { return rep_->tag; }
+
+  // Computes the hash state for this JSONB value.
+  absl::HashState HashValue(absl::HashState state) const;
+
+  template <typename H>
+  friend H AbslHashValue(H state, const PgJsonbValue& value) {
+    value.HashValue(absl::HashState::Create(&state));
+    return state;
+  }
+
+  // Semantic equality and ordering comparisons following PostgreSQL
+  // compareJsonbContainers rules. Require an active PostgreSQL memory context
+  // (PGArena) when ordering two unequal numeric JSONB values.
+  friend bool operator==(const PgJsonbValue& lhs, const PgJsonbValue& rhs);
+  friend std::partial_ordering operator<=>(const PgJsonbValue& lhs,
+                                           const PgJsonbValue& rhs);
+
  private:
   absl::string_view NodeTypeToString(NodeType type) const {
     switch (type) {
@@ -358,11 +378,16 @@ class PgJsonbValue {
 // normalized representation.
 absl::StatusOr<absl::Cord> ParseJsonb(absl::string_view json);
 
-// Normalizes a string to conform to PG.JSONB's normalization rules, for
-// dealing with escaping characters and rejecting \u0000.
+// Normalizes a string to conform to PG.JSONB's normalization rules.
+// Precondition: `IsValidJsonbString(value)`. Callers must validate untrusted
+// input with `ValidateJsonbString` first.
 std::string SerializeJsonbString(absl::string_view value);
 
-// Checks if an input Jsonb string contains unicode 0 (\0).
+// Checks that `str` is a valid JSONB string (contains no '\0' byte and is
+// structurally valid UTF-8).
+absl::Status ValidateJsonbString(absl::string_view str);
+
+// Returns true if ValidateJsonbString(str) succeeds.
 bool IsValidJsonbString(absl::string_view str);
 
 // Checks if a JSONB value is contained in another JSONB value.

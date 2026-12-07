@@ -1087,6 +1087,13 @@ CreateFunctionQuery(ParseState *pstate, CreateFunctionStmt *stmt, Oid languageOi
 								&proconfig, &procost, &prorows,
 								&prosupport, &parallel);
 
+	// SPANGRES BEGIN
+	if (stmt->sql_body == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("<CREATE FUNCTION> statement without a SQL body is not supported.")));
+	// SPANGRES END
+
 	if (!language)
 	{
 		if (stmt->sql_body)
@@ -1229,6 +1236,12 @@ CreateFunctionQuery(ParseState *pstate, CreateFunctionStmt *stmt, Oid languageOi
 				 errmsg("ROWS is not applicable when function does not return a set")));
 
 	// SPANGRES BEGIN
+	if (prosqlbody == NULL)
+	{
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("<CREATE FUNCTION> statement without a SQL body is not supported.")));
+	}
 	// TODO: default expressions cannot be removed or change type.
 	// `prosqlbody` is a list of nodes, but we only support a single statement.
 	if (IsA(prosqlbody, List))

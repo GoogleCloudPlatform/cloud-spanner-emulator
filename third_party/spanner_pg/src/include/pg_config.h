@@ -836,6 +836,11 @@ extern "C++" {
 /* Define to gnu_printf if compiler supports it, else printf. */
 #define PG_PRINTF_ATTRIBUTE gnu_printf
 
+/* SPANGRES BEGIN */
+/* Define to 1 to use <stdbool.h> to define type bool. */
+#define PG_USE_STDBOOL 1
+/* SPANGRES END */
+
 /* PostgreSQL version as a string */
 #define PG_VERSION "11.10"
 

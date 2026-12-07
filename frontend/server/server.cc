@@ -34,6 +34,8 @@
 #include "google/spanner/v1/spanner.pb.h"
 #include "google/spanner/v1/transaction.pb.h"
 #include "absl/memory/memory.h"
+#include "absl/time/clock.h"
+#include "absl/time/time.h"
 #include "common/constants.h"
 #include "common/errors.h"
 #include "common/limits.h"
@@ -81,12 +83,12 @@ absl::Status Invoke(const std::string& service_name,
                     const std::string& method_name,
                     grpc::ServerContext* grpc_ctx, ServerEnv* env,
                     const RequestT* request, ResponseT* response) {
+  RequestContext ctx(env, grpc_ctx);
   GRPCHandlerBase* handler = GetHandler(service_name, method_name);
   if (!handler) {
     return error::Internal(absl::StrCat("Could not find handler for ",
                                         service_name, ".", method_name));
   }
-  RequestContext ctx(env, grpc_ctx);
   absl::Status status =
       dynamic_cast<UnaryGRPCHandler<RequestT, ResponseT>*>(handler)->Run(
           &ctx, request, response);
@@ -103,12 +105,12 @@ absl::Status Invoke(const std::string& service_name,
                     grpc::ServerContext* grpc_ctx, ServerEnv* env,
                     const RequestT* request,
                     grpc::ServerWriter<ResponseT>* writer) {
+  RequestContext ctx(env, grpc_ctx);
   GRPCHandlerBase* handler = GetHandler(service_name, method_name);
   if (!handler) {
     return error::Internal(absl::StrCat("Could not find handler for ",
                                         service_name, ".", method_name));
   }
-  RequestContext ctx(env, grpc_ctx);
   absl::Status status =
       dynamic_cast<ServerStreamingGRPCHandler<RequestT, ResponseT>*>(handler)
           ->Run(&ctx, request, writer);
@@ -350,6 +352,10 @@ std::unique_ptr<Server> Server::Create(const Server::Options& options) {
 void Server::WaitForShutdown() { grpc_server_->Wait(); }
 
 void Server::Shutdown() { grpc_server_->Shutdown(); }
+
+void Server::Shutdown(absl::Duration grace) {
+  grpc_server_->Shutdown(absl::ToChronoTime(absl::Now() + grace));
+}
 
 }  // namespace frontend
 }  // namespace emulator

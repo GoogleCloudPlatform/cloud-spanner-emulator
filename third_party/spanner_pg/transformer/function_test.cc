@@ -284,6 +284,35 @@ TEST_F(FunctionTransformerTest, PgToGsqlFunctionSignatureNotFound) {
               StatusIs(absl::StatusCode::kUnimplemented,
                        testing::HasSubstr("Type is not supported")));
 }
+
+TEST_F(FunctionTransformerTest, PgToGsqlSetReturningFunctionRejected) {
+  VarIndexScope var_index_scope;
+  ExprTransformerInfo select_info = ExprTransformerInfo::ForScalarFunctions(
+      &var_index_scope, /*clause_name=*/"SELECT list");
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      FuncExpr * srf_func,
+      internal::makeFuncExpr(
+          1067, INT8OID,
+          list_make2(MakeIntConst(INT8OID), MakeIntConst(INT8OID)),
+          COERCE_EXPLICIT_CALL));
+  srf_func->funcretset = true;
+  EXPECT_THAT(
+      forward_transformer_->BuildGsqlResolvedFunctionCall(*srf_func,
+                                                          &select_info),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               testing::HasSubstr("Set-returning functions are not allowed in "
+                                  "scalar expressions")));
+
+  ExprTransformerInfo insert_info = ExprTransformerInfo::ForScalarFunctions(
+      &var_index_scope, /*clause_name=*/"INSERT VALUES");
+  EXPECT_THAT(
+      forward_transformer_->BuildGsqlResolvedFunctionCall(*srf_func,
+                                                          &insert_info),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               testing::HasSubstr("Set-returning functions are not allowed in "
+                                  "scalar expressions")));
+}
 }  // namespace
 }  // namespace postgres_translator::spangres::test
 

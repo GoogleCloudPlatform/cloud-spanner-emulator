@@ -227,6 +227,32 @@ TEST(PgJsonbConversionTest, ConvertPgJsonbToInt64Error) {
   }
 }
 
+TEST(PgJsonbConversionTest, ConvertUnnormalizedTrailingDecimalPointToInt64) {
+  // The PG.JSONB parser rejects "123.", so this value can only be constructed
+  // directly from an unnormalized string. Extraction must fail cleanly instead
+  // of reading the uninitialized byte after the decimal point.
+  EXPECT_THAT(PgJsonbToInt64Conversion(absl::MakeConstSpan(
+                  {CreatePgJsonbValueFromNormalized(absl::Cord("123."))})),
+              googlesql_base::testing::StatusIs(absl::StatusCode::kInternal));
+  EXPECT_THAT(PgJsonbToInt64Conversion(absl::MakeConstSpan(
+                  {CreatePgJsonbValueFromNormalized(absl::Cord("-7."))})),
+              googlesql_base::testing::StatusIs(absl::StatusCode::kInternal));
+}
+
+TEST(PgJsonbConversionTest, ConvertNonAsciiLeadingByteReturnsError) {
+  // Bytes >= 0x80 are negative as signed char; classification must not pass
+  // them to std::isdigit.
+  for (const googlesql::Type* to : std::vector<const googlesql::Type*>{
+           gsql_int64, gsql_double, gsql_float,
+           spangres::datatypes::GetPgNumericType()}) {
+    auto fn = GetConversionMap().find(ConversionPair(GetPgJsonbType(), to));
+    ASSERT_TRUE(fn != GetConversionMap().end());
+    EXPECT_THAT(fn->second(absl::MakeConstSpan(
+                    {CreatePgJsonbValueFromNormalized(absl::Cord("\xC3"))})),
+                googlesql_base::testing::StatusIs(absl::StatusCode::kInvalidArgument));
+  }
+}
+
 TEST(PgJsonbConversionTest, ConvertPgJsonbToDoubleSuccess) {
   TestConversion(
       GetPgJsonbType(), googlesql::types::DoubleType(),

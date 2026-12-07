@@ -86,9 +86,24 @@ googlesql::SignatureArgumentKind SignatureArgumentKindFrom(uint32_t oid) {
   }
 }
 
-googlesql::FunctionSignature FunctionSignatureFrom(
+absl::StatusOr<googlesql::FunctionSignature> FunctionSignatureFrom(
     googlesql::FunctionArgumentType gsql_return_type,
     googlesql::FunctionArgumentTypeList gsql_arguments, bool is_deprecated) {
+  // Validate that templated return types match at least one argument's
+  // templated kind before constructing `googlesql::FunctionSignature`, whose
+  // constructor runs `ABSL_DCHECK_OK(init_status_)` and would crash on invalid
+  // signatures instead of returning an error status.
+  if (gsql_return_type.IsTemplated()) {
+    bool result_type_matches_an_argument_type = false;
+    for (const auto& arg : gsql_arguments) {
+      if (arg.TemplatedKindIsRelated(gsql_return_type.kind())) {
+        result_type_matches_an_argument_type = true;
+        break;
+      }
+    }
+    GOOGLESQL_RET_CHECK(result_type_matches_an_argument_type)
+        << "Result type template must match an argument type template";
+  }
   if (is_deprecated) {
     googlesql::FunctionSignatureOptions options;
     options.set_is_deprecated(true);
@@ -114,16 +129,27 @@ const googlesql::Type* SpangresFunctionMapper::FindTypeByOid(
   return type_mapping != nullptr ? type_mapping->mapped_type() : nullptr;
 }
 
+// Maps a function signature's return type (`ArgumentTypeProto`) to a
+// `googlesql::FunctionArgumentType`.
 absl::StatusOr<googlesql::FunctionArgumentType>
 SpangresFunctionMapper::FunctionArgumentTypeFrom(
     ArgumentTypeProto arg_type) const {
-  const googlesql::Type* type = FindTypeByOid(arg_type.oid());
-  GOOGLESQL_RET_CHECK(type != nullptr)
-      << "Type with OID " << arg_type.oid() << " not found in the catalog";
+  uint32_t oid = arg_type.oid();
+  const googlesql::Type* type = FindTypeByOid(oid);
+  googlesql::SignatureArgumentKind kind = SignatureArgumentKindFrom(oid);
+  GOOGLESQL_RET_CHECK_NE(kind, googlesql::SignatureArgumentKind::ARG_KIND_EXPR_ARBITRARY)
+      << "ANYOID is not supported as a return type";
+  GOOGLESQL_RETURN_IF_ERROR(CheckTypeAndKindMapping(oid, type, kind));
 
-  return googlesql::FunctionArgumentType(type);
+  if (type != nullptr) {
+    return googlesql::FunctionArgumentType(type);
+  }
+  return googlesql::FunctionArgumentType(kind);
 }
 
+// Maps a function signature's input argument (`FunctionArgumentProto`),
+// including its cardinality and argument name options, to a
+// `googlesql::FunctionArgumentType`.
 absl::StatusOr<googlesql::FunctionArgumentType>
 SpangresFunctionMapper::FunctionArgumentTypeFrom(
     FunctionArgumentProto arg) const {
@@ -183,8 +209,10 @@ SpangresFunctionMapper::ToPostgresFunctionArguments(
     }
     std::vector<std::string> query_features;
 
-    googlesql::FunctionSignature gsql_signature = FunctionSignatureFrom(
-        gsql_return_type, gsql_arguments, signature.deprecated());
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        googlesql::FunctionSignature gsql_signature,
+        FunctionSignatureFrom(gsql_return_type, gsql_arguments,
+                              signature.deprecated()));
 
     Oid signature_oid =
         signature.has_oid() ? signature.oid() : InvalidOid;  // NOLINT

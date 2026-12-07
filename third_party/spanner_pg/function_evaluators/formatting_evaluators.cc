@@ -35,6 +35,7 @@
 #include <string>
 
 #include "absl/status/statusor.h"
+#include "absl/strings/cord.h"
 #include "absl/strings/string_view.h"
 #include "third_party/spanner_pg/postgres_includes/all.h"
 #include "third_party/spanner_pg/shims/error_shim.h"
@@ -130,6 +131,19 @@ absl::StatusOr<std::unique_ptr<std::string>> NumericToNumber(
                    postgres_translator::CheckedOidFunctionCall1(
                        F_NUMERIC_OUT, result_numeric_datum));
   return std::make_unique<std::string>(DatumGetCString(result_cstring_datum));
+}
+
+absl::StatusOr<absl::Cord> QuoteIdent(absl::string_view ident) {
+  GOOGLESQL_ASSIGN_OR_RETURN(Datum ident_in_datum,
+                   CheckedPgStringToDatum(std::string(ident).c_str(), TEXTOID));
+
+  GOOGLESQL_ASSIGN_OR_RETURN(Datum quoted_ident_datum,
+                   postgres_translator::CheckedOidFunctionCall1(
+                       F_QUOTE_IDENT, ident_in_datum));
+
+  GOOGLESQL_ASSIGN_OR_RETURN(char* quoted_ident,
+                   CheckedPgTextDatumGetCString(quoted_ident_datum));
+  return absl::Cord(quoted_ident);
 }
 
 }  // namespace postgres_translator::function_evaluators

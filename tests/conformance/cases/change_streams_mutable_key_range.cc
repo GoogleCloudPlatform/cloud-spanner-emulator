@@ -15,6 +15,7 @@
 //
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -202,6 +203,80 @@ TEST_F(ChangeStreamMutableKeyRangeTest,
                           )pb"))));
 }
 
+TEST_F(ChangeStreamMutableKeyRangeTest, NonFiniteFloats) {
+  GOOGLESQL_ASSERT_OK(UpdateSchema({
+      "ALTER TABLE Users ADD COLUMN Float32Val FLOAT32",
+      "ALTER TABLE Users ADD COLUMN Float64Val FLOAT64",
+      "ALTER TABLE Users ADD COLUMN Float32Arr ARRAY<FLOAT32>",
+      "ALTER TABLE Users ADD COLUMN Float64Arr ARRAY<FLOAT64>",
+  }));
+
+  absl::Time query_start_time = Clock().Now();
+  const float kFloatInf = std::numeric_limits<float>::infinity();
+  const float kFloatNegInf = -std::numeric_limits<float>::infinity();
+  const float kFloatNaN = std::numeric_limits<float>::quiet_NaN();
+  const double kDoubleInf = std::numeric_limits<double>::infinity();
+  const double kDoubleNegInf = -std::numeric_limits<double>::infinity();
+  const double kDoubleNaN = std::numeric_limits<double>::quiet_NaN();
+
+  auto mutation_builder_insert = InsertMutationBuilder(
+      "Users",
+      {"UserId", "Float32Val", "Float64Val", "Float32Arr", "Float64Arr"});
+  mutation_builder_insert.EmplaceRow(
+      int64_t{1}, kFloatInf, kDoubleNegInf,
+      Array<float>{kFloatInf, kFloatNegInf, kFloatNaN},
+      Array<double>{kDoubleInf, kDoubleNegInf, kDoubleNaN});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto commit_result,
+                       Commit({mutation_builder_insert.Build()}));
+
+  absl::Time commit_ts =
+      commit_result.commit_timestamp.get<absl::Time>().value();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto data_change_records,
+                       GetDataRecords(query_start_time, commit_ts));
+  ASSERT_FALSE(data_change_records.empty());
+  const auto& record = data_change_records[0];
+
+  EXPECT_THAT(record, test::proto::IgnoringRepeatedFieldOrdering(
+                          test::proto::Partially(test::EqualsProto(R"pb(
+                            table: "Users"
+                            mod_type: INSERT
+                            mods {
+                              keys {
+                                column_metadata_index: 0
+                                value { string_value: "1" }
+                              }
+                              new_values {
+                                column_metadata_index: 3
+                                value { string_value: "Infinity" }
+                              }
+                              new_values {
+                                column_metadata_index: 4
+                                value { string_value: "-Infinity" }
+                              }
+                              new_values {
+                                column_metadata_index: 5
+                                value {
+                                  list_value {
+                                    values { string_value: "Infinity" }
+                                    values { string_value: "-Infinity" }
+                                    values { string_value: "NaN" }
+                                  }
+                                }
+                              }
+                              new_values {
+                                column_metadata_index: 6
+                                value {
+                                  list_value {
+                                    values { string_value: "Infinity" }
+                                    values { string_value: "-Infinity" }
+                                    values { string_value: "NaN" }
+                                  }
+                                }
+                              }
+                            }
+                          )pb"))));
+}
+
 class PGChangeStreamMutableKeyRangeTest : public DatabaseTest {
  protected:
   PGChangeStreamMutableKeyRangeTest()
@@ -360,6 +435,80 @@ TEST_F(PGChangeStreamMutableKeyRangeTest,
                               new_values {
                                 column_metadata_index: 2
                                 value { string_value: "25" }
+                              }
+                            }
+                          )pb"))));
+}
+
+TEST_F(PGChangeStreamMutableKeyRangeTest, NonFiniteFloats) {
+  GOOGLESQL_ASSERT_OK(UpdateSchema({
+      "ALTER TABLE users ADD COLUMN float4_val real",
+      "ALTER TABLE users ADD COLUMN float8_val double precision",
+      "ALTER TABLE users ADD COLUMN float4_arr real[]",
+      "ALTER TABLE users ADD COLUMN float8_arr double precision[]",
+  }));
+
+  absl::Time query_start_time = Clock().Now();
+  const float kFloatInf = std::numeric_limits<float>::infinity();
+  const float kFloatNegInf = -std::numeric_limits<float>::infinity();
+  const float kFloatNaN = std::numeric_limits<float>::quiet_NaN();
+  const double kDoubleInf = std::numeric_limits<double>::infinity();
+  const double kDoubleNegInf = -std::numeric_limits<double>::infinity();
+  const double kDoubleNaN = std::numeric_limits<double>::quiet_NaN();
+
+  auto mutation_builder_insert = InsertMutationBuilder(
+      "users",
+      {"user_id", "float4_val", "float8_val", "float4_arr", "float8_arr"});
+  mutation_builder_insert.EmplaceRow(
+      int64_t{1}, kFloatInf, kDoubleNegInf,
+      Array<float>{kFloatInf, kFloatNegInf, kFloatNaN},
+      Array<double>{kDoubleInf, kDoubleNegInf, kDoubleNaN});
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto commit_result,
+                       Commit({mutation_builder_insert.Build()}));
+
+  absl::Time commit_ts =
+      commit_result.commit_timestamp.get<absl::Time>().value();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(auto data_change_records,
+                       GetDataRecords(query_start_time, commit_ts));
+  ASSERT_FALSE(data_change_records.empty());
+  const auto& record = data_change_records[0];
+
+  EXPECT_THAT(record, test::proto::IgnoringRepeatedFieldOrdering(
+                          test::proto::Partially(test::EqualsProto(R"pb(
+                            table: "users"
+                            mod_type: INSERT
+                            mods {
+                              keys {
+                                column_metadata_index: 0
+                                value { string_value: "1" }
+                              }
+                              new_values {
+                                column_metadata_index: 3
+                                value { string_value: "Infinity" }
+                              }
+                              new_values {
+                                column_metadata_index: 4
+                                value { string_value: "-Infinity" }
+                              }
+                              new_values {
+                                column_metadata_index: 5
+                                value {
+                                  list_value {
+                                    values { string_value: "Infinity" }
+                                    values { string_value: "-Infinity" }
+                                    values { string_value: "NaN" }
+                                  }
+                                }
+                              }
+                              new_values {
+                                column_metadata_index: 6
+                                value {
+                                  list_value {
+                                    values { string_value: "Infinity" }
+                                    values { string_value: "-Infinity" }
+                                    values { string_value: "NaN" }
+                                  }
+                                }
                               }
                             }
                           )pb"))));

@@ -2,6 +2,8 @@
 ALTER DATABASE db SET OPTIONS (default_sequence_kind = 'bit_reversed_positive');
 ALTER DATABASE db SET OPTIONS (version_retention_period = '2h');
 ALTER DATABASE db SET OPTIONS (columnar_policy = 'enabled');
+ALTER DATABASE db SET OPTIONS (default_transaction_isolation = 'repeatable read');
+ALTER DATABASE db SET OPTIONS (default_read_lock_mode = 'optimistic');
 CREATE TABLE base (
   key1 INT64,
   key2 STRING(256),
@@ -148,6 +150,8 @@ CREATE SEARCH INDEX base_search_idx ON base(str_value_tokens) PARTITION BY key1 
 ALTER DATABASE db SET spanner.default_sequence_kind = 'bit_reversed_positive';
 ALTER DATABASE db SET spanner.version_retention_period = '2h';
 ALTER DATABASE db SET spanner.columnar_policy = 'enabled';
+ALTER DATABASE db SET default_transaction_isolation = 'repeatable read';
+ALTER DATABASE db SET spanner.default_read_lock_mode = 'optimistic';
 CREATE TABLE base (
   key1 bigint,
   key2 varchar(256),
@@ -262,6 +266,11 @@ ALTER TABLE named_schema.ns_table_2 ADD CONSTRAINT fk_ns_table_2_delete_cascade 
 CREATE UNIQUE INDEX ns_index ON named_schema.ns_table_1 (key1 ASC);
 CREATE VIEW named_schema.ns_view SQL SECURITY INVOKER AS SELECT t.key1 FROM named_schema.ns_table_1 as t;
 CREATE SEQUENCE test_sequence BIT_REVERSED_POSITIVE START COUNTER WITH 1234;
+CREATE TABLE vector_table (
+  id bigint PRIMARY KEY,
+  embedding real[] vector length 2
+);
+CREATE INDEX vec_index ON vector_table USING ScaNN (embedding) WITH (num_leaves = 1, tree_depth = 2, distance_type = 'cosine') WHERE embedding IS NOT NULL;
 CREATE TABLE filter_test (
   k bigint PRIMARY KEY,
   v1 bigint,

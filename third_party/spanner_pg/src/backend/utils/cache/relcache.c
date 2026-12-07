@@ -2072,6 +2072,12 @@ RelationIdGetRelation(Oid relationId)
 {
 	Relation	rd;
 
+	/* SPANGRES BEGIN */
+	ereport(ERROR,
+			(errcode(ERRCODE_INTERNAL_ERROR),
+			 errmsg("Attempted unsupported relation cache lookup")));
+	/* SPANGRES END */
+
 	AssertCouldGetRelation();
 
 	/*

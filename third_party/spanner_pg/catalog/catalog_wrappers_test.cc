@@ -450,9 +450,13 @@ TEST_F(CatalogWrappersTest, AttributeNameLookupTest) {
   EXPECT_STREQ(key_col_name, "key");
   EXPECT_STREQ(value_col_name, "value");
 
-  const char* invalid_col =
-      GetAttributeNameC(table_oid, /*attnum=*/-1, /*missing_ok=*/true);
-  EXPECT_EQ(invalid_col, nullptr);
+  const char* invalid_col_lower_bound =
+      GetAttributeNameC(table_oid, /*attnum=*/0, /*missing_ok=*/true);
+  EXPECT_EQ(invalid_col_lower_bound, nullptr);
+
+  const char* invalid_col_upper_bound =
+      GetAttributeNameC(table_oid, /*attnum=*/3, /*missing_ok=*/true);
+  EXPECT_EQ(invalid_col_upper_bound, nullptr);
 }
 
 TEST_F(CatalogWrappersTest, AttributeNameFailedLookupTest) {
@@ -1109,6 +1113,88 @@ TEST_F(CatalogWrappersTest, ExpandJoinTableToTable) {
   ASSERT_FALSE(error);
 }
 
+TEST_F(CatalogWrappersTest, ExpandJoinUsingAliasAndCorrelatedJoin) {
+  googlesql::AnalyzerOptions analyzer_options =
+      GetSpangresTestAnalyzerOptions();
+  std::unique_ptr<CatalogAdapterHolder> catalog_adapter_holder =
+      GetSpangresTestCatalogAdapterHolder(analyzer_options);
+
+  ParseState* outer_parse_state = make_parsestate(/*parentParseState=*/nullptr);
+  RangeVar* rv1 = MakeRangeVar(kTableName);
+  ParseNamespaceItem* l_nsitem =
+      addRangeTableEntry(outer_parse_state, rv1, /*alias=*/nullptr,
+                         /*inh=*/true, /*inFromCl=*/true);
+  RangeVar* rv2 = MakeRangeVar(kTableName);
+  ParseNamespaceItem* r_nsitem =
+      addRangeTableEntry(outer_parse_state, rv2, /*alias=*/nullptr,
+                         /*inh=*/true, /*inFromCl=*/true);
+
+  ParseNamespaceItem* join_nsitem;
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      join_nsitem,
+      BuildPartialJoinNSItem(outer_parse_state, l_nsitem, r_nsitem));
+
+  // Subcase A: Correlated join expansion in an inner ParseState (sublevels_up =
+  // 1) whose own p_rtable has only 1 entry, whereas join_nsitem references
+  // varno = 1 and varno = 2 in outer_parse_state->p_rtable.
+  ParseState* inner_parse_state = make_parsestate(outer_parse_state);
+  RangeVar* inner_rv = MakeRangeVar(kTableName);
+  addRangeTableEntry(inner_parse_state, inner_rv, /*alias=*/nullptr,
+                     /*inh=*/true, /*inFromCl=*/true);
+  ASSERT_EQ(list_length(inner_parse_state->p_rtable), 1);
+
+  List* correlated_colnames = NIL;
+  List* correlated_vars =
+      expandNSItemVars(inner_parse_state, join_nsitem,  // NOLINT(misc-include-cleaner)
+                       /*sublevels_up=*/1, /*location=*/-1,
+                       &correlated_colnames);
+  EXPECT_EQ(list_length(correlated_colnames), 4);
+  EXPECT_EQ(list_length(correlated_vars), 4);
+  ListCell* var_cell;
+  foreach (var_cell, correlated_vars) {
+    Var* var = static_cast<Var*>(lfirst(var_cell));
+    EXPECT_EQ(var->varlevelsup, 1);
+  }
+
+  // Subcase B: JOIN ... USING (key) AS u creates a ParseNamespaceItem whose
+  // p_names->colnames only contains the USING column ("key"), while
+  // p_rte->eref->colnames contains all join columns.
+  ParseNamespaceItem* using_nsitem = static_cast<ParseNamespaceItem*>(
+      palloc0(sizeof(ParseNamespaceItem)));
+  *using_nsitem = *join_nsitem;
+  std::vector<const char*> using_col_names = {"key"};
+  using_nsitem->p_names =
+      makeAlias("u", MakeNameList(using_col_names));
+  using_nsitem->p_nscolumns = static_cast<ParseNamespaceColumn*>(
+      palloc0(sizeof(ParseNamespaceColumn)));
+  using_nsitem->p_nscolumns[0] = join_nsitem->p_nscolumns[0];
+
+  List* using_colnames = NIL;
+  bool error = false;
+  List* using_vars =
+      ExpandNSItemVarsForJoinC(outer_parse_state->p_rtable, using_nsitem,
+                               /*sublevels_up=*/0, /*location=*/-1,
+                               &using_colnames, &error);
+  ASSERT_FALSE(error);
+  ASSERT_EQ(list_length(using_colnames), 1);
+  ASSERT_EQ(list_length(using_vars), 1);
+  foreach (var_cell, using_colnames) {
+    EXPECT_STREQ(strVal(lfirst(var_cell)), "key");
+  }
+
+  // Subcase C: Correlated expansion (sublevels_up = 1) of a JOIN ... USING
+  // alias uses outer_parse_state->p_rtable and restricts the projection to
+  // p_names->colnames ("key").
+  List* correlated_using_colnames = NIL;
+  List* correlated_using_vars = expandNSItemVars(
+      inner_parse_state, using_nsitem,  // NOLINT(misc-include-cleaner)
+      /*sublevels_up=*/1, /*location=*/-1, &correlated_using_colnames);
+  ASSERT_EQ(list_length(correlated_using_colnames), 1);
+  ASSERT_EQ(list_length(correlated_using_vars), 1);
+  EXPECT_STREQ(strVal(linitial(correlated_using_colnames)), "key");
+  EXPECT_EQ(static_cast<Var*>(linitial(correlated_using_vars))->varlevelsup, 1);
+}
+
 // Verify we can look up (by name) a UDF and get a reasonable-looking proc.
 TEST_F(CatalogWrappersTest, LooksUpUdfProcByName) {
   googlesql::AnalyzerOptions analyzer_options =
@@ -1261,6 +1347,49 @@ TEST_F(CatalogWrappersTest, UdfLookUpCaseSensitive) {
   GetProcsBySchemaAndFuncNames("spanner", kTvfNameIncorrectCase.c_str(),
                                &proc_list, &proc_count);
   EXPECT_EQ(proc_count, 0);
+}
+
+class ErrorOnFindFunctionCatalog : public googlesql::EnumerableCatalog {
+ public:
+  std::string FullName() const override {
+    return "ErrorOnFindFunctionCatalog";
+  }
+  absl::Status GetCatalogs(
+      absl::flat_hash_set<const googlesql::Catalog*>* output) const override {
+    return absl::OkStatus();
+  }
+  absl::Status GetTables(
+      absl::flat_hash_set<const googlesql::Table*>* output) const override {
+    return absl::OkStatus();
+  }
+  absl::Status GetTypes(
+      absl::flat_hash_set<const googlesql::Type*>* output) const override {
+    return absl::OkStatus();
+  }
+  absl::Status GetFunctions(
+      absl::flat_hash_set<const googlesql::Function*>* output) const override {
+    return absl::OkStatus();
+  }
+  absl::Status FindFunction(const absl::Span<const std::string>& path,
+                            const googlesql::Function** function,
+                            const FindOptions& options) override {
+    return absl::InvalidArgumentError("Simulated function lookup error");
+  }
+};
+
+TEST_F(CatalogWrappersTest, LookupUdfProcHandlesNonNotFoundCatalogError) {
+  googlesql::AnalyzerOptions analyzer_options =
+      GetSpangresTestAnalyzerOptions();
+  ErrorOnFindFunctionCatalog error_catalog;
+  std::unique_ptr<CatalogAdapterHolder> catalog_adapter_holder =
+      GetSpangresTestCatalogAdapterHolder(analyzer_options, &error_catalog);
+
+  const FormData_pg_proc** proc_list = nullptr;
+  size_t proc_count = 0;
+  GetProcsBySchemaAndFuncNames("public", "bad_udf", &proc_list, &proc_count);
+
+  EXPECT_EQ(proc_count, 0);
+  EXPECT_EQ(proc_list, nullptr);
 }
 
 TEST_F(CatalogWrappersTest, GetFunctionArgInfo) {

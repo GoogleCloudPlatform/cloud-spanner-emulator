@@ -459,7 +459,7 @@ other			.
  * comment block above for more detail.
  */
 spangres_hint_start	\/\*@{op_chars}*
-spangres_hint_stop	\*\/
+spangres_hint_stop	\*\/{op_chars}*
 /* END SPANGRES ADDED CHARACTER SETS */
 
 %%
@@ -476,12 +476,33 @@ spangres_hint_stop	\*\/
    */
 
 {spangres_hint_start} {
+					yyextra->spangres_hint_depth++;
 					/* Put back any characters past the slash-star-at; see above */
 					yyless(3);
 					return SPANGRES_HINT_START;
 				}
 
 {spangres_hint_stop} {
+					if (yyextra->spangres_hint_depth > 0)
+					{
+						yyextra->spangres_hint_depth--;
+						/* Put back any characters past the star-slash */
+						yyless(2);
+						return SPANGRES_HINT_END;
+					}
+					/*
+					 * Outside a hint block, star-slash-star is a '*' token
+					 * immediately followed by a slash-star comment or
+					 * slash-star-at hint.
+					 */
+					if (yyleng >= 3 && yytext[2] == '*')
+					{
+						SET_YYLLOC();
+						yyless(1);
+						return '*';
+					}
+					/* Stray star-slash outside a hint block */
+					yyless(2);
 					return SPANGRES_HINT_END;
 				}
 
@@ -736,6 +757,43 @@ spangres_hint_stop	\*\/
 
 					BEGIN(xe);
 				}
+  /* SPANGRES BEGIN */
+  /*
+   * The <xeu>. rule below matches a single byte, so yyerror() would quote only
+   * the first byte of a multibyte character following a high surrogate, and
+   * the error message would be invalid in the server encoding. Instead, match
+   * a run of high-bit-set bytes (in all server encodings, every byte of a
+   * multibyte character has the high bit set, so the run never ends in the
+   * middle of a character) and trim it back to its first character, so that
+   * exactly one whole character is quoted. Since this match is longer than one
+   * byte for a multibyte character, it takes precedence over <xeu>.
+   *
+   * Note: flex does not accept // comments between rules.
+   */
+<xeu>[\200-\377]+	{
+					/*
+					 * With SQL_ASCII (the default, which Spangres uses), the
+					 * actual encoding of the high-bit bytes is unknown, so keep
+					 * the whole run rather than splitting a character.
+					 */
+					if (GetDatabaseEncoding() != PG_SQL_ASCII)
+					{
+						/*
+						 * yytext is NUL-terminated at yyleng, so the bounded
+						 * length never exceeds the match (e.g., for a truncated
+						 * character).
+						 */
+						int			charlen = pg_encoding_mblen_bounded(GetDatabaseEncoding(),
+																		yytext);
+
+						if (charlen < yyleng)
+							yyless(charlen);
+					}
+					/* Set the error cursor to point at missing esc seq */
+					SET_YYLLOC();
+					yyerror("invalid Unicode surrogate pair");
+				}
+  /* SPANGRES END */
 <xeu>. |
 <xeu>\n |
 <xeu><<EOF>>	{
@@ -942,6 +1000,9 @@ spangres_hint_stop	\*\/
 					int			nchars = yyleng;
 					char	   *slashstar = strstr(yytext, "/*");
 					char	   *dashdash = strstr(yytext, "--");
+					char	   *starslash = (yyextra->spangres_hint_depth > 0)
+												? strstr(yytext, "*/")
+												: NULL;
 
 					if (slashstar && dashdash)
 					{
@@ -951,6 +1012,15 @@ spangres_hint_stop	\*\/
 					}
 					else if (!slashstar)
 						slashstar = dashdash;
+					/* SPANGRES BEGIN: also stop operator before star-slash */
+					if (slashstar && starslash)
+					{
+						if (slashstar > starslash)
+							slashstar = starslash;
+					}
+					else if (!slashstar)
+						slashstar = starslash;
+					/* SPANGRES END */
 					if (slashstar)
 						nchars = slashstar - yytext;
 
@@ -1322,6 +1392,10 @@ scanner_init(const char *str,
 	yyext->literalalloc = 1024;
 	yyext->literalbuf = (char *) palloc(yyext->literalalloc);
 	yyext->literallen = 0;
+
+	/* SPANGRES BEGIN */
+	yyext->spangres_hint_depth = 0;
+	/* SPANGRES END */
 
 	return scanner;
 }

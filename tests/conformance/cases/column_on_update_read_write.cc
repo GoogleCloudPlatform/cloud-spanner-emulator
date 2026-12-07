@@ -195,6 +195,28 @@ TEST_P(ColumnOnUpdateReadWriteTest, ReturningPCT) {
                            "be used as a value for INSERT or UPDATE")));
 }
 
+TEST_P(ColumnOnUpdateReadWriteTest, JsonSubfieldUpdateTriggersPCT) {
+  if (in_prod_env()) {
+    GTEST_SKIP();
+  }
+  auto initial_ts =
+      cloud::spanner::MakeTimestamp(absl::FromUnixSeconds(10)).value();
+  GOOGLESQL_EXPECT_OK(Insert("on_update", {"k", "ts_on_update"}, {1, initial_ts}));
+  auto verify_update = [&](const std::string& sql) {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(CommitResult commit_result,
+                         CommitDml({SqlStatement(sql)}));
+    EXPECT_THAT(Query("SELECT k, ts_on_update FROM on_update WHERE k = 1"),
+                IsOkAndHoldsRows({{1, commit_result.commit_timestamp}}));
+  };
+  if (GetParam() == database_api::DatabaseDialect::POSTGRESQL) {
+    verify_update("UPDATE on_update SET val['a'] = '1'::jsonb WHERE k = 1");
+    verify_update("UPDATE on_update SET val['b'] = '2'::jsonb WHERE k = 1");
+  } else {
+    verify_update("UPDATE on_update SET val.a = 1 WHERE k = 1");
+    verify_update(R"(UPDATE on_update SET val["b"] = 2 WHERE k = 1)");
+  }
+}
+
 }  // namespace
 
 }  // namespace test

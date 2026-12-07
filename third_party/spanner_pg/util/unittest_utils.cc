@@ -122,14 +122,15 @@ absl::StatusOr<Query*> AnalyzeFromPostgresForTest(
 
 absl::StatusOr<std::unique_ptr<const googlesql::AnalyzerOutput>>
 ParseAnalyzeAndTransformStatement(const std::string& sql,
-                                  const googlesql::AnalyzerOptions& options) {
+                                  const googlesql::AnalyzerOptions& options,
+                                  googlesql::TypeFactory* type_factory) {
   std::unique_ptr<EngineBuiltinFunctionCatalog> function_catalog =
       GetSpangresTestBuiltinFunctionCatalog(options.language());
   std::vector<std::string> analyze_query_trees;
 
   return ParseAndAnalyzeSQLString(sql, GetSpangresTestSpannerUserCatalog(),
                                   std::move(function_catalog), options,
-                                  &analyze_query_trees,
+                                  type_factory, &analyze_query_trees,
                                   /*query_id=*/1);
 }
 
@@ -258,7 +259,8 @@ absl::StatusOr<Query*> BuildPgQuery(const std::string& sql) {
 
 absl::StatusOr<std::unique_ptr<googlesql::ResolvedStatement>>
 ForwardTransformQuery(const std::string& sql,
-                      const googlesql::AnalyzerOptions& analyzer_options) {
+                      const googlesql::AnalyzerOptions& analyzer_options,
+                      googlesql::TypeFactory* type_factory) {
   // Run the parser and analyzer
   std::unique_ptr<CatalogAdapterHolder> adapter_holder =
       spangres::test::GetSpangresTestCatalogAdapterHolder(analyzer_options);
@@ -266,7 +268,7 @@ ForwardTransformQuery(const std::string& sql,
 
   // Run the forward transformer
   auto transformer = std::make_unique<ForwardTransformer>(
-      adapter_holder->ReleaseCatalogAdapter());
+      adapter_holder->ReleaseCatalogAdapter(), type_factory);
   return transformer->BuildGsqlResolvedStatement(*pg_output);
 }
 

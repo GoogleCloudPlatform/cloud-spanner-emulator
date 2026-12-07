@@ -2754,20 +2754,45 @@ DCH_to_char(FormatNode *node, bool is_interval, TmToChar *in, char *out, Oid col
 				INVALID_FOR_INTERVAL;
 				if (tmtcTzn(in))
 				{
-					/* We assume here that timezone names aren't localized */
-					char	   *p = asc_tolower_z(tmtcTzn(in));
+					// SPANGRES BEGIN
+					// Reject timezone abbreviations that exceed this 2-byte
+					// token's output buffer budget (2 * DCH_MAX_ITEM_SIZ = 24
+					// bytes), matching the localized month/day checks below.
+					// Valid IANA and fixed-offset abbreviations are <= 9 bytes.
+					if (strlen(tmtcTzn(in)) <= n->key->len * DCH_MAX_ITEM_SIZ)
+					{
+						/* We assume here that timezone names aren't localized */
+						char	   *p = asc_tolower_z(tmtcTzn(in));
 
-					strcpy(s, p);
-					pfree(p);
-					s += strlen(s);
+						strcpy(s, p);
+						pfree(p);
+						s += strlen(s);
+					}
+					else
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+								 errmsg("timezone abbreviation format value too long")));
+					// SPANGRES END
 				}
 				break;
 			case DCH_TZ:
 				INVALID_FOR_INTERVAL;
 				if (tmtcTzn(in))
 				{
-					strcpy(s, tmtcTzn(in));
-					s += strlen(s);
+					// SPANGRES BEGIN
+					// Reject timezone abbreviations that exceed this 2-byte
+					// token's output buffer budget (2 * DCH_MAX_ITEM_SIZ = 24
+					// bytes), matching the localized month/day checks below.
+					if (strlen(tmtcTzn(in)) <= n->key->len * DCH_MAX_ITEM_SIZ)
+					{
+						strcpy(s, tmtcTzn(in));
+						s += strlen(s);
+					}
+					else
+						ereport(ERROR,
+								(errcode(ERRCODE_DATETIME_VALUE_OUT_OF_RANGE),
+								 errmsg("timezone abbreviation format value too long")));
+					// SPANGRES END
 				}
 				break;
 			case DCH_TZH:

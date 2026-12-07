@@ -310,6 +310,24 @@ string_compare(const char *key1, const char *key2, Size keysize)
 	return strncmp(key1, key2, keysize - 1);
 }
 
+/* SPANGRES BEGIN */
+/*
+ * HashCopyFunc for string keys
+ *
+ * The signature of keycopy is meant for memcpy(), which returns void *,
+ * whereas strlcpy() returns size_t.  Wrap strlcpy() in a function with
+ * the exact HashCopyFunc signature so indirect calls through hashp->keycopy
+ * do not trip -Wcast-function-type-strict or Clang Control Flow Integrity
+ * (-fsanitize=cfi-icall).
+ */
+static void *
+strlcpy_keycopy(void *dest, const void *src, Size keysize)
+{
+	strlcpy((char *) dest, (const char *) src, keysize);
+	return dest;
+}
+/* SPANGRES END */
+
 
 /************************** CREATE ROUTINES **********************/
 
@@ -458,14 +476,12 @@ hash_create(const char *tabname, long nelem, const HASHCTL *info, int flags)
 		hashp->keycopy = info->keycopy;
 	else if (hashp->hash == string_hash)
 	{
-		/*
-		 * The signature of keycopy is meant for memcpy(), which returns
-		 * void*, but strlcpy() returns size_t.  Since we never use the return
-		 * value of keycopy, and size_t is pretty much always the same size as
-		 * void *, this should be safe.  The extra cast in the middle is to
-		 * avoid warnings from -Wcast-function-type.
-		 */
-		hashp->keycopy = (HashCopyFunc) (pg_funcptr_t) strlcpy;
+		/* SPANGRES BEGIN */
+		// Use a wrapper with the exact HashCopyFunc signature instead of
+		// casting strlcpy(), whose return type does not match, so that the
+		// indirect call is compatible with Control Flow Integrity.
+		hashp->keycopy = strlcpy_keycopy;
+		/* SPANGRES END */
 	}
 	else
 		hashp->keycopy = memcpy;

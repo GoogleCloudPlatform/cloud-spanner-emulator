@@ -29,6 +29,10 @@ extern Query *parse_analyze_fixedparams(RawStmt *parseTree, const char *sourceTe
 										const Oid *paramTypes, int numParams, QueryEnvironment *queryEnv);
 extern Query *parse_analyze_varparams(RawStmt *parseTree, const char *sourceText,
 									  Oid **paramTypes, int *numParams, QueryEnvironment *queryEnv);
+/* SPANGRES BEGIN */
+extern Query *parse_analyze_function_body(RawStmt *parseTree, const char *sourceText,
+										  Oid **paramTypes, int *numParams, QueryEnvironment *queryEnv);
+/* SPANGRES END */
 extern Query *parse_analyze_withcb(RawStmt *parseTree, const char *sourceText,
 								   ParserSetupHook parserSetup,
 								   void *parserSetupArg,

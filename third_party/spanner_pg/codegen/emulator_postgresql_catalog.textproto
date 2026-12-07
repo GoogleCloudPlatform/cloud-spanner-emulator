@@ -595,6 +595,33 @@ functions {
     }
     arguments {
       type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    postgresql_name_paths {
+      name_path: "pg"
+      name_path: "jsonb_eq"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 16
+      name: "bool"
+    }
+    arguments {
+      type {
         oid: 26
         name: "oid"
       }
@@ -915,6 +942,33 @@ functions {
     postgresql_name_paths {
       name_path: "pg"
       name_path: "numeric_gt"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 16
+      name: "bool"
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    postgresql_name_paths {
+      name_path: "pg"
+      name_path: "jsonb_gt"
     }
     deprecated: false
   }
@@ -1255,6 +1309,33 @@ functions {
     }
     arguments {
       type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    postgresql_name_paths {
+      name_path: "pg"
+      name_path: "jsonb_ge"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 16
+      name: "bool"
+    }
+    arguments {
+      type {
         oid: 26
         name: "oid"
       }
@@ -1585,6 +1666,33 @@ functions {
     }
     arguments {
       type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    postgresql_name_paths {
+      name_path: "pg"
+      name_path: "jsonb_lt"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 16
+      name: "bool"
+    }
+    arguments {
+      type {
         oid: 26
         name: "oid"
       }
@@ -1905,6 +2013,33 @@ functions {
     postgresql_name_paths {
       name_path: "pg"
       name_path: "numeric_le"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 16
+      name: "bool"
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    postgresql_name_paths {
+      name_path: "pg"
+      name_path: "jsonb_le"
     }
     deprecated: false
   }
@@ -2390,6 +2525,33 @@ functions {
     postgresql_name_paths {
       name_path: "pg"
       name_path: "numeric_ne"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 16
+      name: "bool"
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+    }
+    postgresql_name_paths {
+      name_path: "pg"
+      name_path: "jsonb_ne"
     }
     deprecated: false
   }
@@ -4827,6 +4989,279 @@ functions {
 functions {
   mapped_name_path {
     name_path: "pg"
+    name_path: "approx_cosine_distance"
+  }
+  postgresql_name_paths {
+    name_path: "spanner"
+    name_path: "approx_cosine_distance"
+  }
+  signatures {
+    return_type {
+      oid: 701
+      name: "float8"
+    }
+    arguments {
+      type {
+        oid: 1022
+        name: "_float8"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector1"
+    }
+    arguments {
+      type {
+        oid: 1022
+        name: "_float8"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector2"
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: OPTIONAL
+      named_argument_kind: NAMED_ONLY
+      name: "options"
+      default_value: "\'{}\'::jsonb"
+    }
+    oid: 50061
+    postgresql_name_paths {
+      name_path: "spanner"
+      name_path: "approx_cosine_distance"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 701
+      name: "float8"
+    }
+    arguments {
+      type {
+        oid: 1021
+        name: "_float4"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector1"
+    }
+    arguments {
+      type {
+        oid: 1021
+        name: "_float4"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector2"
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: OPTIONAL
+      named_argument_kind: NAMED_ONLY
+      name: "options"
+      default_value: "\'{}\'::jsonb"
+    }
+    oid: 50062
+    postgresql_name_paths {
+      name_path: "spanner"
+      name_path: "approx_cosine_distance"
+    }
+    deprecated: false
+  }
+  mode: SCALAR
+}
+functions {
+  mapped_name_path {
+    name_path: "pg"
+    name_path: "approx_dot_product"
+  }
+  postgresql_name_paths {
+    name_path: "spanner"
+    name_path: "approx_dot_product"
+  }
+  signatures {
+    return_type {
+      oid: 701
+      name: "float8"
+    }
+    arguments {
+      type {
+        oid: 1022
+        name: "_float8"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector1"
+    }
+    arguments {
+      type {
+        oid: 1022
+        name: "_float8"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector2"
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: OPTIONAL
+      named_argument_kind: NAMED_ONLY
+      name: "options"
+      default_value: "\'{}\'::jsonb"
+    }
+    oid: 50065
+    postgresql_name_paths {
+      name_path: "spanner"
+      name_path: "approx_dot_product"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 701
+      name: "float8"
+    }
+    arguments {
+      type {
+        oid: 1021
+        name: "_float4"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector1"
+    }
+    arguments {
+      type {
+        oid: 1021
+        name: "_float4"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector2"
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: OPTIONAL
+      named_argument_kind: NAMED_ONLY
+      name: "options"
+      default_value: "\'{}\'::jsonb"
+    }
+    oid: 50066
+    postgresql_name_paths {
+      name_path: "spanner"
+      name_path: "approx_dot_product"
+    }
+    deprecated: false
+  }
+  mode: SCALAR
+}
+functions {
+  mapped_name_path {
+    name_path: "pg"
+    name_path: "approx_euclidean_distance"
+  }
+  postgresql_name_paths {
+    name_path: "spanner"
+    name_path: "approx_euclidean_distance"
+  }
+  signatures {
+    return_type {
+      oid: 701
+      name: "float8"
+    }
+    arguments {
+      type {
+        oid: 1022
+        name: "_float8"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector1"
+    }
+    arguments {
+      type {
+        oid: 1022
+        name: "_float8"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector2"
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: OPTIONAL
+      named_argument_kind: NAMED_ONLY
+      name: "options"
+      default_value: "\'{}\'::jsonb"
+    }
+    oid: 50063
+    postgresql_name_paths {
+      name_path: "spanner"
+      name_path: "approx_euclidean_distance"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 701
+      name: "float8"
+    }
+    arguments {
+      type {
+        oid: 1021
+        name: "_float4"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector1"
+    }
+    arguments {
+      type {
+        oid: 1021
+        name: "_float4"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "vector2"
+    }
+    arguments {
+      type {
+        oid: 3802
+        name: "jsonb"
+      }
+      cardinality: OPTIONAL
+      named_argument_kind: NAMED_ONLY
+      name: "options"
+      default_value: "\'{}\'::jsonb"
+    }
+    oid: 50064
+    postgresql_name_paths {
+      name_path: "spanner"
+      name_path: "approx_euclidean_distance"
+    }
+    deprecated: false
+  }
+  mode: SCALAR
+}
+functions {
+  mapped_name_path {
+    name_path: "pg"
     name_path: "array_all_equal"
   }
   postgresql_name_paths {
@@ -4850,7 +5285,7 @@ functions {
     arguments {
       type {
         oid: 2277
-        name: "_any"
+        name: "anyarray"
       }
       cardinality: REQUIRED
       named_argument_kind: POSITIONAL_ONLY
@@ -4890,7 +5325,7 @@ functions {
     arguments {
       type {
         oid: 2277
-        name: "_any"
+        name: "anyarray"
       }
       cardinality: REQUIRED
       named_argument_kind: POSITIONAL_ONLY
@@ -4930,7 +5365,7 @@ functions {
     arguments {
       type {
         oid: 2277
-        name: "_any"
+        name: "anyarray"
       }
       cardinality: REQUIRED
       named_argument_kind: POSITIONAL_ONLY
@@ -4970,7 +5405,7 @@ functions {
     arguments {
       type {
         oid: 2277
-        name: "_any"
+        name: "anyarray"
       }
       cardinality: REQUIRED
       named_argument_kind: POSITIONAL_ONLY
@@ -5010,7 +5445,7 @@ functions {
     arguments {
       type {
         oid: 2277
-        name: "_any"
+        name: "anyarray"
       }
       cardinality: REQUIRED
       named_argument_kind: POSITIONAL_ONLY
@@ -5323,6 +5758,35 @@ functions {
     }
     deprecated: false
   }
+  signatures {
+    return_type {
+      oid: 16
+      name: "bool"
+    }
+    arguments {
+      type {
+        oid: 3807
+        name: "_jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "search_values"
+    }
+    arguments {
+      type {
+        oid: 3807
+        name: "_jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "array_to_search"
+    }
+    postgresql_name_paths {
+      name_path: "pg"
+      name_path: "arraycontained"
+    }
+    deprecated: false
+  }
   mode: SCALAR
 }
 functions {
@@ -5613,6 +6077,35 @@ functions {
       type {
         oid: 2951
         name: "_uuid"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "search_values"
+    }
+    postgresql_name_paths {
+      name_path: "pg"
+      name_path: "arraycontains"
+    }
+    deprecated: false
+  }
+  signatures {
+    return_type {
+      oid: 16
+      name: "bool"
+    }
+    arguments {
+      type {
+        oid: 3807
+        name: "_jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "array_to_search"
+    }
+    arguments {
+      type {
+        oid: 3807
+        name: "_jsonb"
       }
       cardinality: REQUIRED
       named_argument_kind: POSITIONAL_ONLY
@@ -6314,6 +6807,35 @@ functions {
     }
     deprecated: false
   }
+  signatures {
+    return_type {
+      oid: 16
+      name: "bool"
+    }
+    arguments {
+      type {
+        oid: 3807
+        name: "_jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "array_to_search"
+    }
+    arguments {
+      type {
+        oid: 3807
+        name: "_jsonb"
+      }
+      cardinality: REQUIRED
+      named_argument_kind: POSITIONAL_ONLY
+      name: "search_values"
+    }
+    postgresql_name_paths {
+      name_path: "pg"
+      name_path: "arrayoverlap"
+    }
+    deprecated: false
+  }
   mode: SCALAR
 }
 functions {
@@ -6328,12 +6850,12 @@ functions {
   signatures {
     return_type {
       oid: 2277
-      name: "_any"
+      name: "anyarray"
     }
     arguments {
       type {
         oid: 2277
-        name: "_any"
+        name: "anyarray"
       }
       cardinality: REQUIRED
       named_argument_kind: POSITIONAL_ONLY

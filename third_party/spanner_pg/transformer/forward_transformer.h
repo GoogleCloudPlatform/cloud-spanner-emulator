@@ -48,6 +48,7 @@
 #include "googlesql/public/input_argument_type.h"
 #include "googlesql/public/table_valued_function.h"
 #include "googlesql/public/types/type.h"
+#include "googlesql/public/types/type_factory.h"
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_column.h"
 #include "googlesql/resolved_ast/resolved_node.h"
@@ -61,6 +62,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "third_party/spanner_pg/catalog/catalog_adapter.h"
+#include "third_party/spanner_pg/catalog/function.h"
 #include "third_party/spanner_pg/datatypes/extended/pg_jsonb_type.h"
 #include "third_party/spanner_pg/interface/bootstrap_catalog_data.pb.h"
 #include "third_party/spanner_pg/transformer/expr_transformer_helper.h"
@@ -123,13 +125,19 @@ class ForwardTransformer {
 
   // NOTE: `create_func_arg_names` is only used for DDL statements to indicate
   // that parameters are named.
+  // `type_factory` must be non-null and outlive any ResolvedAST nodes produced
+  // by this transformer (e.g., to own AnnotationMaps created during
+  // transformation).
   ForwardTransformer(std::unique_ptr<CatalogAdapter> catalog_adapter,
+                     googlesql::TypeFactory* type_factory,
                      std::vector<std::string> create_func_arg_names = {},
                      bool is_create_function_stmt = false)
       : catalog_adapter_(std::move(catalog_adapter)),
+        type_factory_(type_factory),
         is_create_function_stmt_(is_create_function_stmt),
         create_func_arg_names_(create_func_arg_names) {
     ABSL_CHECK(catalog_adapter_ != nullptr);
+    ABSL_CHECK(type_factory_ != nullptr);
     ABSL_CHECK(catalog_adapter_->analyzer_options().id_string_pool() != nullptr);
       ABSL_CHECK(catalog_adapter_->GetEngineSystemCatalog() != nullptr);
       ABSL_CHECK(catalog_adapter_->GetEngineSystemCatalog()->type_factory() !=
@@ -1243,7 +1251,15 @@ class ForwardTransformer {
   // float48/float84 comparisons to float8 comparisons.
   std::optional<Oid> GetMappedOidForComparisonFuncid(Oid funcid) const;
 
+  absl::StatusOr<std::unique_ptr<googlesql::ResolvedFunctionCall>>
+  MakeResolvedFunctionCall(
+      FunctionAndSignature function_and_signature,
+      std::vector<std::unique_ptr<googlesql::ResolvedExpr>> argument_list);
+
   std::unique_ptr<CatalogAdapter> catalog_adapter_;
+  // Non-owning pointer; must outlive any ResolvedAST nodes produced by this
+  // transformer.
+  googlesql::TypeFactory* type_factory_;
   // True if the source DDL statement is a create function statement.
   const bool is_create_function_stmt_;
   // Names of input arguments in the order seen in the DDL statement. Passed in
@@ -1305,6 +1321,7 @@ class ForwardTransformer {
   // n-ary supertypes) and whether one type can be coerced to another type.
   std::unique_ptr<googlesql::Coercer> coercer_;
 };
+
 }  // namespace postgres_translator
 
 #endif  // TRANSFORMER_FORWARD_TRANSFORMER_H_

@@ -54,5 +54,26 @@ TEST(PostgresUtilsTest, ArrayUnnestProcOid) {
   EXPECT_EQ(proc_proto->prorettype(), ANYELEMENTOID);
 }
 
+TEST(PostgresUtilsTest, JsonExprNodesAreRecognizedAsExpr) {
+  JsonIsPredicate is_json{};
+  is_json.type = T_JsonIsPredicate;
+  EXPECT_TRUE(IsExpr(*PostgresCastToNode(&is_json)));
+  EXPECT_EQ(PostgresCastToExpr(&is_json), reinterpret_cast<Expr*>(&is_json));
+  EXPECT_EQ(PostgresConstCastToExpr(&is_json),
+            reinterpret_cast<const Expr*>(&is_json));
+
+  JsonConstructorExpr ctor{};
+  ctor.xpr.type = T_JsonConstructorExpr;
+  EXPECT_TRUE(IsExpr(*PostgresCastToNode(&ctor)));
+  EXPECT_EQ(PostgresCastToExpr(&ctor), &ctor.xpr);
+  EXPECT_EQ(PostgresConstCastToExpr(&ctor), &ctor.xpr);
+
+  JsonValueExpr val{};
+  val.type = T_JsonValueExpr;
+  EXPECT_TRUE(IsExpr(*PostgresCastToNode(&val)));
+  EXPECT_EQ(PostgresCastToExpr(&val), reinterpret_cast<Expr*>(&val));
+  EXPECT_EQ(PostgresConstCastToExpr(&val), reinterpret_cast<const Expr*>(&val));
+}
+
 }  // namespace
 }  // namespace postgres_translator::internal

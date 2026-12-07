@@ -31,15 +31,18 @@
 
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "googlesql/base/logging.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "backend/schema/ddl/operations.pb.h"
 #include "third_party/spanner_pg/ddl/ddl_test_helper.h"
 #include "third_party/spanner_pg/ddl/ddl_translator.h"
@@ -49,6 +52,9 @@
 #include "third_party/spanner_pg/interface/parser_output.h"
 #include "third_party/spanner_pg/interface/pg_arena.h"
 #include "third_party/spanner_pg/shims/memory_context_pg_arena.h"
+#include "third_party/spanner_pg/src/include/nodes/nodes.h"
+#include "third_party/spanner_pg/src/include/nodes/parsenodes.h"
+#include "third_party/spanner_pg/src/include/nodes/pg_list.h"
 #include "google/protobuf/text_format.h"
 
 namespace postgres_translator::spangres {
@@ -855,6 +861,37 @@ TEST_F(DdlTest, DisableDatabaseOptionPerPlacementRoutingMetadata) {
           "is not supported."));
 }
 
+TEST_F(DdlTest, AlterDatabaseBooleanOptionWithNonStringValueFails) {
+  for (const std::string& input : {
+           "ALTER DATABASE TestDatabase "
+           "  SET spanner.per_placement_routing_metadata = 0",
+           "ALTER DATABASE TestDatabase "
+           "  SET spanner.per_placement_routing_metadata = 1.5",
+           "ALTER DATABASE TestDatabase "
+           "  SET spanner.opt_in_dataplacement_preview = 1",
+           "ALTER DATABASE TestDatabase "
+           "  SET spanner.opt_in_dataplacement_preview = 1.5",
+       }) {
+    interfaces::ParserBatchOutput parsed_statements =
+        base_helper_.Parser()->ParseBatch(
+            interfaces::ParserParamsBuilder(input).Build());
+    ABSL_CHECK_OK(parsed_statements.global_status());
+    ABSL_CHECK_EQ(parsed_statements.output().size(), 1);
+
+    EXPECT_THAT(
+        base_helper_.Translator()->Translate(
+            parsed_statements,
+            {.enable_opt_in_dataplacement_preview = true,
+             .enable_per_placement_routing_metadata = true}),
+        StatusIs(
+            absl::StatusCode::kFailedPrecondition,
+            testing::MatchesRegex(
+                "Unsupported option value for <.+> in <ALTER DATABASE> "
+                "statement\\.")))
+        << "input: " << input;
+  }
+}
+
 TEST_F(DdlTest, DisableCreateSearchIndex) {
   const std::string input =
       "CREATE SEARCH INDEX index_name ON table_name (token_columns)";
@@ -1020,9 +1057,10 @@ TEST_F(DdlTest, RejectAlterQueueIfExist) {
   absl::StatusOr<google::spanner::emulator::backend::ddl::DDLStatementList> statements =
       base_helper_.Translator()->Translate(parsed_statements,
                                            {.enable_queue = true});
-  EXPECT_THAT(statements,
-              StatusIs(absl::StatusCode::kInvalidArgument,
-                       testing::HasSubstr("syntax error at or near \"EXISTS\"")));
+  EXPECT_THAT(
+      statements,
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               testing::HasSubstr("syntax error at or near \"EXISTS\"")));
 }
 
 TEST_F(DdlTest, DisableCreateLocalityGroup) {
@@ -1360,6 +1398,127 @@ TEST_F(DdlTest, InvalidDefaultTimeZone) {
   }
 }
 
+TEST_F(DdlTest, DisableCreateVectorIndex) {
+  const std::string input =
+      "CREATE INDEX vector_index ON base USING ScaNN (embedding_column)";
+
+  interfaces::ParserBatchOutput parsed_statements =
+      base_helper_.Parser()->ParseBatch(
+          interfaces::ParserParamsBuilder(input).Build());
+  ABSL_CHECK_OK(parsed_statements.global_status());
+  ABSL_CHECK_EQ(parsed_statements.output().size(), 1);
+
+  absl::StatusOr<google::spanner::emulator::backend::ddl::DDLStatementList> statements =
+      base_helper_.Translator()->Translate(parsed_statements,
+                                           {.enable_vector_index = false});
+
+  EXPECT_THAT(
+      statements,
+      StatusIs(
+          absl::StatusCode::kFailedPrecondition,
+          "Vector indexes are not supported in <CREATE INDEX> statement."));
+}
+
+TEST_F(DdlTest, DisableDefaultIsolationLevel) {
+  const std::string input =
+      "ALTER DATABASE TestDatabase SET default_transaction_isolation = "
+      "'REPEATABLE READ'";
+  interfaces::ParserBatchOutput parsed_statements =
+      base_helper_.Parser()->ParseBatch(
+          interfaces::ParserParamsBuilder(input).Build());
+  ABSL_CHECK_OK(parsed_statements.global_status());
+  ABSL_CHECK_EQ(parsed_statements.output().size(), 1);
+
+  EXPECT_THAT(base_helper_.Translator()->Translate(
+                  parsed_statements,
+                  {.enable_default_isolation_level_read_lock_mode = false}),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       "Database option <default_transaction_isolation> "
+                       "is not supported."));
+}
+
+TEST_F(DdlTest, DisableDefaultReadLockMode) {
+  const std::string input =
+      "ALTER DATABASE TestDatabase SET spanner.default_read_lock_mode = "
+      "'pessimistic'";
+  interfaces::ParserBatchOutput parsed_statements =
+      base_helper_.Parser()->ParseBatch(
+          interfaces::ParserParamsBuilder(input).Build());
+  ABSL_CHECK_OK(parsed_statements.global_status());
+  ABSL_CHECK_EQ(parsed_statements.output().size(), 1);
+
+  EXPECT_THAT(base_helper_.Translator()->Translate(
+                  parsed_statements,
+                  {.enable_default_isolation_level_read_lock_mode = false}),
+              StatusIs(absl::StatusCode::kFailedPrecondition,
+                       "Database option <spanner.default_read_lock_mode> "
+                       "is not supported."));
+}
+
+TEST_F(DdlTest, EnableDefaultIsolationLevel) {
+  const std::string input =
+      "ALTER DATABASE TestDatabase SET default_transaction_isolation = "
+      "'REPEATABLE READ'";
+  interfaces::ParserBatchOutput parsed_statements =
+      base_helper_.Parser()->ParseBatch(
+          interfaces::ParserParamsBuilder(input).Build());
+  ABSL_CHECK_OK(parsed_statements.global_status());
+  ABSL_CHECK_EQ(parsed_statements.output().size(), 1);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      absl::StatusOr<google::spanner::emulator::backend::ddl::DDLStatementList> statements,
+      base_helper_.Translator()->Translate(
+          parsed_statements,
+          {.enable_default_isolation_level_read_lock_mode = true}));
+  ASSERT_THAT(statements->statement(), SizeIs(1));
+  ASSERT_THAT(statements->statement(0).alter_database().set_options().options(),
+              SizeIs(1));
+  EXPECT_EQ(statements->statement(0)
+                .alter_database()
+                .set_options()
+                .options(0)
+                .option_name(),
+            "spanner.internal.cloud_default_isolation_level");
+  EXPECT_EQ(statements->statement(0)
+                .alter_database()
+                .set_options()
+                .options(0)
+                .string_value(),
+            "repeatable read");
+}
+
+TEST_F(DdlTest, EnableDefaultReadLockMode) {
+  const std::string input =
+      "ALTER DATABASE TestDatabase SET spanner.default_read_lock_mode = "
+      "'pessimistic'";
+  interfaces::ParserBatchOutput parsed_statements =
+      base_helper_.Parser()->ParseBatch(
+          interfaces::ParserParamsBuilder(input).Build());
+  ABSL_CHECK_OK(parsed_statements.global_status());
+  ABSL_CHECK_EQ(parsed_statements.output().size(), 1);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      absl::StatusOr<google::spanner::emulator::backend::ddl::DDLStatementList> statements,
+      base_helper_.Translator()->Translate(
+          parsed_statements,
+          {.enable_default_isolation_level_read_lock_mode = true}));
+  ASSERT_THAT(statements->statement(), SizeIs(1));
+  ASSERT_THAT(statements->statement(0).alter_database().set_options().options(),
+              SizeIs(1));
+  EXPECT_EQ(statements->statement(0)
+                .alter_database()
+                .set_options()
+                .options(0)
+                .option_name(),
+            "spanner.internal.cloud_default_read_lock_mode");
+  EXPECT_EQ(statements->statement(0)
+                .alter_database()
+                .set_options()
+                .options(0)
+                .string_value(),
+            "pessimistic");
+}
+
 TEST_F(DdlTest, AlterTableIfExists) {
   const std::string input = "ALTER TABLE IF EXISTS t ADD COLUMN c bigint";
 
@@ -1398,5 +1557,26 @@ TEST_F(DdlTest, AlterTableIfExistsDisabled) {
                "<IF [NOT] EXISTS> is not supported in <ALTER> statement."));
 }
 
+TEST_F(DdlTest, CreateRemoteFunctionWithLargeAsBody) {
+  const std::string large_endpoint =
+      absl::StrCat("https://example.com/", std::string(9000, 'a'));
+  const std::string input = absl::StrCat(
+      "CREATE OR REPLACE FUNCTION remote_udf_large(arg BIGINT) "
+      "RETURNS TEXT LANGUAGE REMOTE VOLATILE AS '{\"endpoint\": \"",
+      large_endpoint, "\"}'");
+  interfaces::ParserBatchOutput parsed_statements =
+      base_helper_.Parser()->ParseBatch(
+          interfaces::ParserParamsBuilder(input).Build());
+  GOOGLESQL_ASSERT_OK(parsed_statements.global_status());
+  ASSERT_EQ(parsed_statements.output().size(), 1);
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      google::spanner::emulator::backend::ddl::DDLStatementList statements,
+      base_helper_.Translator()->Translate(parsed_statements,
+                                           {.enable_create_function = true}));
+  ASSERT_EQ(statements.statement_size(), 1);
+  EXPECT_EQ(statements.statement(0).create_function().function_name(),
+            "remote_udf_large");
+}
 }  // namespace
 }  // namespace postgres_translator::spangres

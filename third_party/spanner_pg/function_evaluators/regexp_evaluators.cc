@@ -31,9 +31,11 @@
 
 #include "third_party/spanner_pg/interface/regexp_evaluators.h"
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/status/status.h"
@@ -43,9 +45,46 @@
 #include "third_party/spanner_pg/shims/error_shim.h"
 #include "third_party/spanner_pg/src/backend/catalog/pg_type_d.h"
 #include "third_party/spanner_pg/src/backend/utils/fmgroids.h"
+#include "third_party/spanner_pg/src/spangres/memory_cc.h"
 #include "googlesql/base/status_macros.h"
 
 namespace postgres_translator::function_evaluators {
+namespace {
+
+// Validates a 1-D output array and reserves the C++ output vector's memory
+// (element slots plus serialized varlena payload) in O(1) against the active
+// thread's MemoryReservationManager before copying elements.
+template <typename ElemType>
+absl::StatusOr<std::unique_ptr<std::vector<ElemType>>>
+ReserveOutputVectorForArray(ArrayType* array, absl::string_view error_message) {
+  if (array == nullptr) {
+    return absl::InternalError("input array is null");
+  }
+  if (ARR_NDIM(array) == 0) {
+    return std::make_unique<std::vector<ElemType>>();
+  }
+  if (ARR_NDIM(array) != 1) {
+    return absl::InternalError("unsupported multi-dimensional array");
+  }
+  if (ARR_LBOUND(array)[0] != 1) {
+    return absl::InternalError("invalid lower bound for array");
+  }
+  const int num_elements = ARR_DIMS(array)[0];
+  if (num_elements <= 0) {
+    return std::make_unique<std::vector<ElemType>>();
+  }
+  const size_t bytes = static_cast<size_t>(num_elements) * sizeof(ElemType) +
+                       VARSIZE_ANY_EXHDR(array);
+  if (thread_memory_reservation != nullptr &&
+      !thread_memory_reservation->TryAdditionalReserve(bytes)) {
+    return absl::ResourceExhaustedError(error_message);
+  }
+  auto result = std::make_unique<std::vector<ElemType>>();
+  result->reserve(num_elements);
+  return result;
+}
+
+}  // namespace
 
 inline constexpr Datum kNullDatum = 0;
 
@@ -79,24 +118,19 @@ RegexpSplitToArray(absl::string_view string, absl::string_view pattern,
 
   GOOGLESQL_ASSIGN_OR_RETURN(ArrayType * matches_array,
                    CheckedPgDatumGetArrayTypeP(matches_datum));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<std::vector<std::string>> result,
+      ReserveOutputVectorForArray<std::string>(
+          matches_array, "Memory limit exceeded during regexp_split_to_array"));
+  if (ARR_NDIM(matches_array) == 0 || ARR_DIMS(matches_array)[0] <= 0) {
+    return result;
+  }
 
-  if (matches_array == nullptr) {
-    return absl::InternalError("regex produced null matches");
-  }
-  if (ARR_NDIM(matches_array) != 1) {
-    return absl::InternalError(
-        "regex produced unsupported multi-dimensional array of matches");
-  }
-  if (ARR_LBOUND(matches_array)[0] != 1) {
-    return absl::InternalError(
-        "regex produced invalid lower bound for matches");
-  }
   GOOGLESQL_ASSIGN_OR_RETURN(ArrayIterator it,
                    CheckedPgArrayCreateIterator(matches_array, /*slice_ndim=*/0,
                                                 /*mstate=*/nullptr));
   Datum element;
   bool is_null;
-  auto result = std::make_unique<std::vector<std::string>>();
   GOOGLESQL_ASSIGN_OR_RETURN(bool has_next,
                    CheckedPgArrayIterate(it, &element, &is_null));
   while (has_next) {
@@ -104,7 +138,8 @@ RegexpSplitToArray(absl::string_view string, absl::string_view pattern,
       return absl::InternalError("null match when trying to split array");
     }
     GOOGLESQL_ASSIGN_OR_RETURN(char* value, CheckedPgTextDatumGetCString(element));
-    result->push_back(value);
+    result->emplace_back(value);
+    pfree(value);
 
     GOOGLESQL_ASSIGN_OR_RETURN(has_next, CheckedPgArrayIterate(it, &element, &is_null));
   }
@@ -153,29 +188,28 @@ RegexpMatch(absl::string_view string, absl::string_view pattern,
 
   GOOGLESQL_ASSIGN_OR_RETURN(ArrayType * matches_array,
                    CheckedPgDatumGetArrayTypeP(matches_datum));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::unique_ptr<std::vector<std::optional<std::string>>> result,
+      ReserveOutputVectorForArray<std::optional<std::string>>(
+          matches_array, "Memory limit exceeded during regexp_match"));
+  if (ARR_NDIM(matches_array) == 0 || ARR_DIMS(matches_array)[0] <= 0) {
+    return result;
+  }
 
-  if (ARR_NDIM(matches_array) != 1) {
-    return absl::InternalError(
-        "regex produced unsupported multi-dimensional array of matches");
-  }
-  if (ARR_LBOUND(matches_array)[0] != 1) {
-    return absl::InternalError(
-        "regex produced invalid lower bound for matches");
-  }
   GOOGLESQL_ASSIGN_OR_RETURN(ArrayIterator it,
                    CheckedPgArrayCreateIterator(matches_array, /*slice_ndim=*/0,
                                                 /*mstate=*/nullptr));
   Datum element;
   bool is_null;
-  auto result = std::make_unique<std::vector<std::optional<std::string>>>();
   GOOGLESQL_ASSIGN_OR_RETURN(bool has_next,
                    CheckedPgArrayIterate(it, &element, &is_null));
   while (has_next) {
     if (is_null) {
-      result->push_back(std::nullopt);
+      result->emplace_back(std::nullopt);
     } else {
       GOOGLESQL_ASSIGN_OR_RETURN(char* value, CheckedPgTextDatumGetCString(element));
-      result->push_back(std::make_optional<std::string>(value));
+      result->emplace_back(std::in_place, value);
+      pfree(value);
     }
 
     GOOGLESQL_ASSIGN_OR_RETURN(has_next, CheckedPgArrayIterate(it, &element, &is_null));

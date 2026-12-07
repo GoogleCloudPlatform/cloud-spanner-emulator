@@ -166,6 +166,15 @@ static std::vector<PGAlterOption> GetOptionList() {
           PostgreSQLConstants::kInternalDatabaseDefaultTimeZoneOptionName,
           T_String),
       PGAlterOption(
+          PostgreSQLConstants::kSpangresDefaultIsolationLevelOptionName,
+          T_String,
+          PostgreSQLConstants::kInternalDatabaseDefaultIsolationLevelOptionName,
+          T_String),
+      PGAlterOption(
+          PostgreSQLConstants::kSpangresDefaultReadLockModeOptionName, T_String,
+          PostgreSQLConstants::kInternalDatabaseDefaultReadLockModeOptionName,
+          T_String),
+      PGAlterOption(
           PostgreSQLConstants::kSpangresColumnarPolicyOptionName, T_String,
           PostgreSQLConstants::kInternalColumnarPolicyOptionName, T_String),
   };

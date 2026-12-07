@@ -94,8 +94,9 @@ absl::Status EngineUserCatalog::FindSequence(
 absl::Status EngineUserCatalog::FindFunction(
     const absl::Span<const std::string>& path,
     const googlesql::Function** function, const FindOptions& options) {
+  *function = nullptr;
   GOOGLESQL_ASSIGN_OR_RETURN(const auto& adjusted_path, AdjustPath(path));
-  const googlesql::Function* udf_candidate;
+  const googlesql::Function* udf_candidate = nullptr;
   GOOGLESQL_RETURN_IF_ERROR(engine_provided_catalog_->FindFunction(
       adjusted_path, &udf_candidate, options));
   if (!IsUserDefinedFunction(udf_candidate)) {
@@ -108,7 +109,8 @@ absl::Status EngineUserCatalog::FindFunction(
 absl::Status EngineUserCatalog::FindTableValuedFunction(
     const absl::Span<const std::string>& path,
     const googlesql::TableValuedFunction** tvf, const FindOptions& options) {
-  const googlesql::TableValuedFunction* tvf_candidate;
+  *tvf = nullptr;
+  const googlesql::TableValuedFunction* tvf_candidate = nullptr;
   GOOGLESQL_RETURN_IF_ERROR(engine_provided_catalog_->FindTableValuedFunction(
       path, &tvf_candidate, options));
   *tvf = tvf_candidate;

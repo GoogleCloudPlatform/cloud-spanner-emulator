@@ -1,3 +1,4 @@
+#!/bin/bash
 #
 # Copyright 2020 Google LLC
 #
@@ -14,7 +15,7 @@
 # limitations under the License.
 #
 
-#!/bin/bash
+[ -z "${BASH_VERSION:-}" ] && exec /bin/bash "$0" "$@"
 set -e
 
 EMULATOR_PID=""

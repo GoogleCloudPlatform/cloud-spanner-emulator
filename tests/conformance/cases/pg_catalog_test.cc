@@ -313,6 +313,12 @@ TEST_F(PGCatalogTest, PGAttribute) {
        std::string{'\0'}, false, false, false, std::string{'\0'},
        std::string{'\0'}, false, true, 0},
 
+      {"vector_table", "id", "int8", 1, 0, -1, std::string{'\0'}, true, false,
+       false, std::string{'\0'}, std::string{'\0'}, false, true, 0},
+      {"vector_table", "embedding", "_float4", 2, 1, -1, std::string{'\0'},
+       false, false, false, std::string{'\0'}, std::string{'\0'}, false, true,
+       0},
+
       // named_schema.ns_table_1
       {"ns_table_1", "key1", "int8", 1, 0, -1, std::string{'\0'}, true, false,
        false, std::string{'\0'}, std::string{'\0'}, false, true, 0},
@@ -387,6 +393,8 @@ TEST_F(PGCatalogTest, PGAttribute) {
       {"PK_row_deletion_policy", "key", "int8", 1, 0, -1, std::string{'\0'},
        true, false, false, std::string{'\0'}, std::string{'\0'}, false, true,
        0},
+      {"PK_vector_table", "id", "int8", 1, 0, -1, std::string{'\0'}, true,
+       false, false, std::string{'\0'}, std::string{'\0'}, false, true, 0},
       {"cascade_child_by_value", "key1", "int8", 1, 0, -1, std::string{'\0'},
        true, false, false, std::string{'\0'}, std::string{'\0'}, false, true,
        0},
@@ -444,6 +452,15 @@ TEST_F(PGCatalogTest, PGAttribute) {
   });
   EXPECT_THAT(Query(absl::StrFormat(query_template, "v")),
               IsOkAndHoldsRows(expected));
+
+  // Search and vector indexes are excluded from both pg_class and pg_attribute,
+  // so no attribute row should reference an OID missing from pg_class.
+  EXPECT_THAT(Query(R"sql(
+      SELECT a.attname
+      FROM pg_catalog.pg_attribute AS a
+      LEFT JOIN pg_catalog.pg_class AS c ON a.attrelid = c.oid
+      WHERE c.oid IS NULL)sql"),
+              IsOkAndHoldsRows({}));
 }
 
 TEST_F(PGCatalogTest, PGClass) {
@@ -492,6 +509,7 @@ TEST_F(PGCatalogTest, PGClass) {
       {"PK_npi_child", "public", PgOid(75002), false, "p", "i", 3, 0, true},
       {"PK_row_deletion_policy", "public", PgOid(75002), false, "p", "i", 1, 0,
        true},
+      {"PK_vector_table", "public", PgOid(75002), false, "p", "i", 1, 0, true},
       {"cascade_child_by_value", "public", PgOid(75002), false, "p", "i", 4, 0,
        true},
       {"idx_normal", "public", PgOid(75002), false, "p", "i", 1, 0, true},
@@ -523,6 +541,7 @@ TEST_F(PGCatalogTest, PGClass) {
       {"npi_child", "public", PgOid(75001), false, "p", "r", 4, 0, true},
       {"row_deletion_policy", "public", PgOid(75001), false, "p", "r", 2, 0,
        true},
+      {"vector_table", "public", PgOid(75001), true, "p", "r", 2, 0, true},
 
       {"ns_table_1", "named_schema", PgOid(75001), true, "p", "r", 3, 0, true},
       {"ns_table_2", "named_schema", PgOid(75001), false, "p", "r", 2, 0, true},
@@ -679,6 +698,8 @@ TEST_F(PGCatalogTest, PGConstraint) {
                      " ", " ", std::vector<int>{1}},
                     {"PK_ns_table_1", "named_schema2", "p", true, "ns_table_1",
                      " ", " ", std::vector<int>{1}},
+                    {"PK_vector_table", "public", "p", true, "vector_table",
+                     " ", " ", std::vector<int>{1}},
                     {"PK_filter_test", "public", "p", true, "filter_test", " ",
                      " ", std::vector<int>{1}}}));
 
@@ -763,6 +784,8 @@ TEST_F(PGCatalogTest, PGIndex) {
       {"PK_ns_table_2", "ns_table_2", 1, 1, true, true, std::vector<int>{1}},
       {"PK_row_deletion_policy", "row_deletion_policy", 1, 1, true, true,
        std::vector<int>{1}},
+      {"PK_vector_table", "vector_table", 1, 1, true, true,
+       std::vector<int>{1}},
   });
   auto results = Query(R"sql(
       SELECT
@@ -800,6 +823,15 @@ TEST_F(PGCatalogTest, PGIndex) {
       IsOkAndHoldsRows({
           {false, Nb(), false, true, false, true, true, false, Ns(), Ns()},
       }));
+
+  // Search and vector indexes are excluded from both pg_class and pg_index,
+  // so no index row should reference an indexrelid missing from pg_class.
+  EXPECT_THAT(Query(R"sql(
+      SELECT i.indnatts
+      FROM pg_catalog.pg_index AS i
+      LEFT JOIN pg_catalog.pg_class AS c ON i.indexrelid = c.oid
+      WHERE c.oid IS NULL)sql"),
+              IsOkAndHoldsRows({}));
 }
 
 TEST_F(PGCatalogTest, PGIndexes) {
@@ -843,7 +875,8 @@ TEST_F(PGCatalogTest, PGIndexes) {
             Ns()},
            {"public", "npi_child", "PK_npi_child", Ns(), Ns()},
            {"public", "row_deletion_policy", "PK_row_deletion_policy", Ns(),
-            Ns()}}));
+            Ns()},
+           {"public", "vector_table", "PK_vector_table", Ns(), Ns()}}));
   // NOLINTEND
 }
 
@@ -1069,6 +1102,7 @@ TEST_F(PGCatalogTest, PGTables) {
       {"public", "no_action_child", Ns(), Ns(), true, Nb(), Nb(), Nb()},
       {"public", "npi_child", Ns(), Ns(), false, Nb(), Nb(), Nb()},
       {"public", "row_deletion_policy", Ns(), Ns(), false, Nb(), Nb(), Nb()},
+      {"public", "vector_table", Ns(), Ns(), true, Nb(), Nb(), Nb()},
   });
   EXPECT_THAT(Query(R"sql(
       SELECT

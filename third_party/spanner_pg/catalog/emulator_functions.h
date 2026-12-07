@@ -195,6 +195,14 @@ namespace postgres_translator {
   inline constexpr char kPGIntervalExtractFunctionName[] =
       "pg.extract_interval";
 
+  // PG Vector Distance functions.
+  inline constexpr char kPGApproxCosineDistanceFunctionName[] =
+      "pg.approx_cosine_distance";
+  inline constexpr char kPGApproxDotProductFunctionName[] =
+      "pg.approx_dot_product";
+  inline constexpr char kPGApproxEuclideanDistanceFunctionName[] =
+      "pg.approx_euclidean_distance";
+
   using SpannerPGFunctions = std::vector<std::unique_ptr<googlesql::Function>>;
   using SpannerPGTVFs =
       std::vector<std::unique_ptr<googlesql::TableValuedFunction>>;

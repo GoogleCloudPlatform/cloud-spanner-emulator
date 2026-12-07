@@ -349,8 +349,6 @@ absl::Status DropTableWithInterleavedQueues(absl::string_view table_name,
                                             absl::string_view child_queues);
 absl::Status DropTableWithDependentIndices(absl::string_view table_name,
                                            absl::string_view indexes);
-absl::Status DropTableWithDependentChangeStreams(
-    absl::string_view table_name, absl::string_view change_streams);
 absl::Status InterleaveInNotSupported();
 absl::Status ChangeInterleavingNotAllowed(absl::string_view table_name);
 absl::Status ChangeInterleavingTableNotAllowed(absl::string_view table_name);
@@ -489,6 +487,10 @@ absl::Status ModelColumnDefault(absl::string_view model_name,
 
 // AI functions.
 absl::Status AiOperator_UnexpectedResponse(absl::string_view response);
+
+// A field of an ML parameters STRUCT does not have the expected type.
+absl::Status MlFieldTypeMismatch(absl::string_view field_name,
+                                 absl::string_view expected_type);
 
 // Property graph errors.
 absl::Status TooManyPropertyGraphsPerDatabase(absl::string_view graph_name,
@@ -693,6 +695,12 @@ absl::Status ForeignKeyReferencingKeyFound(absl::string_view foreign_key,
 absl::Status ForeignKeyOnDeleteActionUnsupported(
     absl::string_view referential_action);
 absl::Status ForeignKeyEnforcementUnsupported();
+absl::Status ForeignKeySetNullActionOnNotNullColumns(
+    absl::string_view foreign_key, absl::string_view table);
+absl::Status ForeignKeySetNullActionOnGeneratedColumn(
+    absl::string_view referential_action);
+absl::Status ForeignKeyOnDeleteActionUnsupportedOnKeyColumn(
+    absl::string_view referential_action);
 
 absl::Status NumericTypeNotEnabled();
 absl::Status JsonTypeNotEnabled();
@@ -1146,6 +1154,11 @@ absl::Status InvalidDefaultTimeZoneOption(absl::string_view time_zone);
 absl::Status CannotTogglePerPlacementRoutingMetadataWithPlacements();
 absl::Status UnsupportedPerPlacementRoutingMetadataOptionValues();
 
+absl::Status UnsupportedDefaultTxnIsolationOptionValues();
+absl::Status UnsupportedDefaultReadLockModeOptionValues();
+absl::Status InvalidDefaultTxnIsolationOption(absl::string_view txn_isolation);
+absl::Status InvalidDefaultReadLockModeOption(absl::string_view read_lock_mode);
+
 absl::Status InvalidColumnIdentifierFormat(
     absl::string_view column_path_string);
 absl::Status TableNotFoundInIdentityFunction(absl::string_view table_string);
@@ -1202,6 +1215,8 @@ absl::Status QueueTvfInvalidMaxBatchSize(int64_t max_batch_size,
                                          int64_t max_limit);
 absl::Status QueueTvfInvalidPriority();
 absl::Status InvalidQueueLeaseToken();
+absl::Status QueueSendDisabled(absl::string_view queue_name);
+absl::Status QueueReceiveQueriesMustBeStreaming();
 }  // namespace error
 }  // namespace emulator
 }  // namespace spanner

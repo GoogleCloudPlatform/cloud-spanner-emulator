@@ -203,6 +203,19 @@ struct PostgreSQLConstants {
       kInternalDatabaseReadLeaseLabelsOptionName =
           "spanner.internal.read_lease_labels";
 
+  static constexpr absl::string_view
+      kSpangresDefaultIsolationLevelOptionName =
+          "default_transaction_isolation";
+  static constexpr absl::string_view
+      kInternalDatabaseDefaultIsolationLevelOptionName =
+          "spanner.internal.cloud_default_isolation_level";
+  static constexpr absl::string_view
+      kSpangresDefaultReadLockModeOptionName =
+          "spanner.default_read_lock_mode";
+  static constexpr absl::string_view
+      kInternalDatabaseDefaultReadLockModeOptionName =
+          "spanner.internal.cloud_default_read_lock_mode";
+
   // Options for Spanner Bit-reversed Sequences.
   // Copied from google3/spanner/common/schema/schema_util.h
   static constexpr absl::string_view kSequenceKindOptionName = "sequence_kind";

@@ -42,7 +42,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     language-pack-en \
     default-jre \
     default-jdk \
-    protobuf-compiler \
     python3 \
     && add-apt-repository ppa:ubuntu-toolchain-r/test -y \
     && apt-get update \
@@ -51,7 +50,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        g++-${GCC_VERSION} \
     && update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-${GCC_VERSION} 90 \
        --slave /usr/bin/g++ g++ /usr/bin/g++-${GCC_VERSION} \
-    && apt-get install -y --no-install-recommends --only-upgrade libstdc++6
+    && apt-get install -y --no-install-recommends --only-upgrade libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
 
 # Create a symlink so 'python' points to 'python3'
 RUN ln -s /usr/bin/python3 /usr/bin/python
@@ -62,13 +62,19 @@ ARG TARGETARCH
 RUN wget -O /usr/local/bin/bazel https://github.com/bazelbuild/bazelisk/releases/download/v1.17.0/bazelisk-linux-${TARGETARCH} \
     && chmod +x /usr/local/bin/bazel
 
+# Optional build args for memory-constrained Docker hosts (e.g. Docker Desktop):
+#   --build-arg BAZEL_JOBS="--jobs=4"
+#   --build-arg GCC_MEMORY_COPTS="--cxxopt=--param=ggc-min-expand=30 --cxxopt=--param=ggc-min-heapsize=32768"
+ARG BAZEL_JOBS=""
+ARG GCC_MEMORY_COPTS=""
+
 # Build GoogleSQL to cache it for reuse in subsequent Docker builds.
 # GoogleSQL can take 3h+ to build, so caching it saves a lot of time.
 WORKDIR /src
 COPY build/bazel build/bazel/
 COPY MODULE.bazel MODULE.bazel.lock* .bazelversion .bazelrc BUILD.bazel \
     requirements.txt go.mod go.sum ./
-RUN bazel build -c opt \
+RUN bazel build -c opt ${BAZEL_JOBS} ${GCC_MEMORY_COPTS} \
     @com_google_googlesql//googlesql/public:value \
     @com_google_googlesql//googlesql/public:analyzer
 
@@ -82,7 +88,7 @@ RUN find third_party/spanner_pg -name "nodes.h" -exec sed -i 's/enum NodeTag : i
 # Since we are only copying the binaries to the release image, we don't need to
 # build the rest of the targets.
 ENV EXTRA_BAZEL_ARGS="--tool_java_runtime_version=local_jdk"
-RUN bazel build -c opt \
+RUN bazel build -c opt ${BAZEL_JOBS} ${GCC_MEMORY_COPTS} \
     //binaries:emulator_main \
     //binaries:gateway_main
 
@@ -97,21 +103,31 @@ RUN for file in $(find -L bazel-src/external                               \
     done > licenses.txt                                                     && \
     gzip licenses.txt
 
+# Stage architecture-specific C++ runtime libraries (dereferencing symlinks with
+# cp -L) for the release image.
+RUN MULTIARCH=$(dpkg-architecture -qDEB_HOST_MULTIARCH) && \
+    mkdir -p "/tmp/runtime-libs/${MULTIARCH}" && \
+    cp -L "/usr/lib/${MULTIARCH}/libstdc++.so.6" \
+          "/usr/lib/${MULTIARCH}/libgcc_s.so.1" \
+          "/tmp/runtime-libs/${MULTIARCH}/"
+
 ################################################################################
 #                                   RELEASE                                    #
 ################################################################################
 
 # Now build the release image from the build image.
-FROM gcr.io/distroless/cc-debian12
+FROM gcr.io/distroless/base-nossl-debian13
 
 # Copy binaries.
 COPY --from=build /src/bazel-bin/binaries/emulator_main .
 COPY --from=build /src/bazel-bin/binaries/gateway_main_/gateway_main .
 
-# Copy the libstdc++.so.6 shared library. We use wildcards to execute a conditional
-# copy depending on the target architecture.
-COPY --from=build /usr/lib/x86_64-linux-gnu*/libstdc++.so.6 /usr/lib/x86_64-linux-gnu
-COPY --from=build /usr/lib/aarch64-linux-gnu*/libstdc++.so.6 /usr/lib/aarch64-linux-gnu
+# Copy C++ runtime libraries (libstdc++ and libgcc_s) omitted in base-nossl.
+COPY --from=build /tmp/runtime-libs/ /usr/lib/
+
+# Copy full zoneinfo database (including legacy aliases such as US/Pacific,
+# PST8PDT, Asia/Calcutta, and GMT) omitted from Debian 13 distroless tzdata.
+COPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo
 
 # Copy licenses
 COPY --from=build /src/licenses.txt.gz .

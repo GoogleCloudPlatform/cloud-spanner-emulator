@@ -29,15 +29,18 @@
 // MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 //------------------------------------------------------------------------------
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "third_party/spanner_pg/function_evaluators/tests/test_base.h"
 #include "third_party/spanner_pg/interface/regexp_evaluators.h"
 #include "third_party/spanner_pg/shims/memory_context_pg_arena.h"
@@ -188,6 +191,93 @@ TEST_F(RegexpMatchTest, FuzzTestErrors) {
   EXPECT_THAT(RegexpMatch("", "(?!([^\\w\\W]){0}"),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("parentheses () not balanced")));
+}
+
+TEST(RegexpMatchMemoryLimitTest,
+     RejectsTwoArgThreeArgAndNullCapturesWhenOutputVectorExceedsBudget) {
+  auto measure_total_reserved = [](auto invoke) -> absl::StatusOr<size_t> {
+    auto mgr = std::make_unique<FakeBoundedMemoryReservationManager>(10 << 20);
+    FakeBoundedMemoryReservationManager* mgr_ptr = mgr.get();
+    absl::StatusOr<std::unique_ptr<spangres::MemoryContextPGArena>> pg_arena =
+        spangres::MemoryContextPGArena::Init(std::move(mgr));
+    if (!pg_arena.ok()) {
+      return pg_arena.status();
+    }
+    auto result = invoke();
+    CleanupRegexCache();
+    if (!result.ok()) {
+      return result.status();
+    }
+    return mgr_ptr->reserved_bytes();
+  };
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const size_t two_arg_total, measure_total_reserved([] {
+                         return RegexpMatch("hello", "(hello)");
+                       }));
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(
+            std::make_unique<FakeBoundedMemoryReservationManager>(
+                two_arg_total)));
+    EXPECT_THAT(RegexpMatch("hello", "(hello)"),
+                IsOkAndHolds(Pointee(ElementsAre(Optional(StrEq("hello"))))));
+    CleanupRegexCache();
+  }
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(
+            std::make_unique<FakeBoundedMemoryReservationManager>(
+                two_arg_total - 1)));
+    EXPECT_THAT(
+        RegexpMatch("hello", "(hello)"),
+        StatusIs(absl::StatusCode::kResourceExhausted,
+                 HasSubstr("Memory limit exceeded during regexp_match")));
+    CleanupRegexCache();
+  }
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const size_t three_arg_total, measure_total_reserved([] {
+                         return RegexpMatch("HELLO", "(hello)", "i");
+                       }));
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(
+            std::make_unique<FakeBoundedMemoryReservationManager>(
+                three_arg_total - 1)));
+    EXPECT_THAT(
+        RegexpMatch("HELLO", "(hello)", "i"),
+        StatusIs(absl::StatusCode::kResourceExhausted,
+                 HasSubstr("Memory limit exceeded during regexp_match")));
+    CleanupRegexCache();
+  }
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      const size_t null_capture_total,
+      measure_total_reserved([] { return RegexpMatch("a", "a(b)?"); }));
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(
+            std::make_unique<FakeBoundedMemoryReservationManager>(
+                null_capture_total - 1)));
+    EXPECT_THAT(
+        RegexpMatch("a", "a(b)?"),
+        StatusIs(absl::StatusCode::kResourceExhausted,
+                 HasSubstr("Memory limit exceeded during regexp_match")));
+    CleanupRegexCache();
+  }
+}
+
+TEST(RegexpMatchMemoryLimitTest,
+     ReturnsNullOnNoMatchUnderBoundedReservationManager) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+      spangres::MemoryContextPGArena::Init(
+          std::make_unique<FakeBoundedMemoryReservationManager>(1 << 20)));
+  EXPECT_THAT(RegexpMatch("abc", "z"), IsOkAndHolds(IsNull()));
+  CleanupRegexCache();
 }
 }  // namespace
 }  // namespace postgres_translator::function_evaluators

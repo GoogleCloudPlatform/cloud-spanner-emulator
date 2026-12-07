@@ -501,6 +501,35 @@ TEST_F(SerializationDeserializationTest, IndexElem) {
   EXPECT_THAT(index_stmt, CanSerializeAndDeserialize());
 }
 
+TEST_F(SerializationDeserializationTest, VectorIndexStmt) {
+  IndexStmt* index_stmt = makeNode(IndexStmt);
+
+  index_stmt->idxname = pstrdup("index_name");
+  index_stmt->relation = makeNode(RangeVar);
+  index_stmt->accessMethod = pstrdup("scann");
+  index_stmt->tableSpace = pstrdup("placeholder_tablespace");
+  index_stmt->locality_group_name = makeNode(LocalityGroupOption);
+  index_stmt->indexParams = list_make1(PlaceHolderNode());
+  index_stmt->indexIncludingParams = list_make1(PlaceHolderNode());
+  index_stmt->options = list_make1(PlaceHolderNode());
+  index_stmt->whereClause = PlaceHolderNode();
+  index_stmt->excludeOpNames = list_make1(PlaceHolderNode());
+  index_stmt->idxcomment = pstrdup("placeholder comment");
+  index_stmt->indexOid = 124;
+  index_stmt->oldNumber = 125;
+  index_stmt->unique = false;
+  index_stmt->nulls_not_distinct = false;
+  index_stmt->primary = true;
+  index_stmt->isconstraint = false;
+  index_stmt->deferrable = false;
+  index_stmt->initdeferred = false;
+  index_stmt->transformed = false;
+  index_stmt->concurrent = false;
+  index_stmt->if_not_exists = false;
+
+  EXPECT_THAT(index_stmt, CanSerializeAndDeserialize());
+}
+
 TEST_F(SerializationDeserializationTest, RoleSpec) {
   RoleSpec* role_spec = makeNode(RoleSpec);
 
@@ -993,6 +1022,17 @@ TEST_F(SerializationDeserializationTest, CreateQueueStmt) {
 
   EXPECT_THAT(create_queue_stmt, CanSerializeAndDeserialize());
 }
+
+TEST_F(SerializationDeserializationTest, AlterQueueStmt) {
+  AlterQueueStmt* alter_queue_stmt = makeNode(AlterQueueStmt);
+  alter_queue_stmt->queue = makeRangeVar(pstrdup("schema_name"),
+                                         pstrdup("queue_name"), /*location=*/1);
+  alter_queue_stmt->options = list_make1(makeDefElem(
+      pstrdup("some_option"), (Node*)makeString(pstrdup("val")), -1));
+  alter_queue_stmt->missing_ok = true;
+
+  EXPECT_THAT(alter_queue_stmt, CanSerializeAndDeserialize());
+}
 // SPANGRES END
 
 TEST_F(SerializationDeserializationTest, CreateRoleStmt) {
@@ -1213,6 +1253,5 @@ TEST_F(SerializationDeserializationTest, RangeTableSample) {
   range_table_sample->location = 99;
   EXPECT_THAT(range_table_sample, CanSerializeAndDeserialize());
 }
-
 }  // namespace
 }  // namespace postgres_translator::test

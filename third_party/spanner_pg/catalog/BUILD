@@ -175,6 +175,7 @@ cc_test(
         ":engine_system_catalog",
         ":spangres_function_mapper",
         "//third_party/spanner_pg/test_catalog",  # buildcleaner: keep
+        "@com_google_absl//absl/status",
         "@com_google_absl//absl/strings",
         "@com_google_googlesql//googlesql/base/testing:status_matchers",
         "@com_google_googlesql//googlesql/public:function",
@@ -757,6 +758,7 @@ cc_library(
         "@com_google_googlesql//googlesql/public:value",
         "@com_google_googlesql//googlesql/public/functions:arithmetics",
         "@com_google_googlesql//googlesql/public/functions:date_time_util",
+        "@com_google_googlesql//googlesql/public/functions:distance",
         "@com_google_googlesql//googlesql/public/functions:generate_array",
         "@com_google_googlesql//googlesql/public/functions:json",
     ],

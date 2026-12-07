@@ -1694,14 +1694,6 @@ absl::Status DropTableWithDependentIndices(absl::string_view table_name,
                                        table_name, indexes));
 }
 
-absl::Status DropTableWithDependentChangeStreams(
-    absl::string_view table_name, absl::string_view change_streams) {
-  return absl::Status(
-      absl::StatusCode::kFailedPrecondition,
-      absl::Substitute("Cannot drop table $0 with change_streams: $1.",
-                       table_name, change_streams));
-}
-
 absl::Status InterleaveInNotSupported() {
   return absl::Status(absl::StatusCode::kUnimplemented,
                       "INTERLEAVE IN is not supported.");
@@ -2232,6 +2224,13 @@ absl::Status AiOperator_UnexpectedResponse(absl::string_view response) {
       absl::StatusCode::kFailedPrecondition,
       absl::Substitute("Unexpected response from VertexAI endpoint: $0.",
                        response));
+}
+
+absl::Status MlFieldTypeMismatch(absl::string_view field_name,
+                                 absl::string_view expected_type) {
+  return absl::Status(
+      absl::StatusCode::kInvalidArgument,
+      absl::Substitute("Field '$0' must be $1", field_name, expected_type));
 }
 
 absl::Status IndexInterleaveTableNotFound(absl::string_view index_name,
@@ -2959,6 +2958,36 @@ absl::Status ForeignKeyEnforcementUnsupported() {
   return absl::Status(
       absl::StatusCode::kUnimplemented,
       absl::Substitute("Foreign key enforcement option is not supported."));
+}
+
+absl::Status ForeignKeySetNullActionOnNotNullColumns(
+    absl::string_view foreign_key, absl::string_view table) {
+  return absl::Status(
+      absl::StatusCode::kInvalidArgument,
+      absl::Substitute(
+          "Foreign key `$0` for table `$1` specifies a SET NULL action on "
+          "one or more NOT NULL columns.",
+          foreign_key, table));
+}
+
+absl::Status ForeignKeySetNullActionOnGeneratedColumn(
+    absl::string_view referential_action) {
+  return absl::Status(
+      absl::StatusCode::kInvalidArgument,
+      absl::Substitute(
+          "Foreign key referential action ON DELETE $0 is not supported on "
+          "a generated column.",
+          referential_action));
+}
+
+absl::Status ForeignKeyOnDeleteActionUnsupportedOnKeyColumn(
+    absl::string_view referential_action) {
+  return absl::Status(
+      absl::StatusCode::kUnimplemented,
+      absl::Substitute(
+          "Foreign key referential action ON DELETE $0 is not supported on "
+          "a key column.",
+          referential_action));
 }
 
 absl::Status CheckConstraintNotEnabled() {
@@ -5056,6 +5085,38 @@ absl::Status RenameTableNotSupportedInPostgreSQL() {
                       "RENAME TABLE is not supported in PostgreSQL dialect.");
 }
 
+absl::Status UnsupportedDefaultTxnIsolationOptionValues() {
+  return absl::Status(
+      absl::StatusCode::kFailedPrecondition,
+      "The default_transaction_isolation option only supports string or null.");
+}
+
+absl::Status UnsupportedDefaultReadLockModeOptionValues() {
+  return absl::Status(
+      absl::StatusCode::kFailedPrecondition,
+      "The default_read_lock_mode option only supports string or null.");
+}
+
+absl::Status InvalidDefaultTxnIsolationOption(absl::string_view txn_isolation) {
+  return absl::Status(absl::StatusCode::kFailedPrecondition,
+                      absl::StrCat("Database has invalid "
+                                   "default_transaction_isolation option: ",
+                                   txn_isolation,
+                                   ". Invalid transaction isolation value. "
+                                   "Valid values are 'serializable' and "
+                                   "'repeatable read'."));
+}
+
+absl::Status InvalidDefaultReadLockModeOption(
+    absl::string_view read_lock_mode) {
+  return absl::Status(
+      absl::StatusCode::kFailedPrecondition,
+      absl::StrCat("Database has invalid default_read_lock_mode option: ",
+                   read_lock_mode,
+                   ". Invalid read lock mode value. Valid values are "
+                   "'pessimistic' and 'optimistic'."));
+}
+
 absl::Status IllegalQueueQuerySyntax(absl::string_view tvf_name) {
   return absl::Status(
       absl::StatusCode::kInvalidArgument,
@@ -5097,6 +5158,18 @@ absl::Status InvalidQueueLeaseToken() {
       absl::StatusCode::kInvalidArgument,
       "The request has an invalid lease token. Please provide a valid lease "
       "token returned by the queue receiver APIs.");
+}
+
+absl::Status QueueReceiveQueriesMustBeStreaming() {
+  return absl::Status(
+      absl::StatusCode::kInvalidArgument,
+      "Queue receive queries must be executed via ExecuteStreamingSql.");
+}
+
+absl::Status QueueSendDisabled(absl::string_view queue_name) {
+  return absl::Status(
+      absl::StatusCode::kInvalidArgument,
+      absl::Substitute("Queue '$0' has disable_send set.", queue_name));
 }
 
 }  // namespace error

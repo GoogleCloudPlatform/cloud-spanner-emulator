@@ -366,20 +366,15 @@ absl::Status ColumnValidator::ValidateUpdate(const Column* column,
     return error::RowDeletionPolicyWillBreak(column->Name(), owner_name);
   }
 
-  if (!column->change_streams_explicitly_tracking_column().empty() &&
-      column->is_deleted()) {
-    std::string change_stream_names;
-    for (int i = 0;
-         i < column->change_streams_explicitly_tracking_column().size(); ++i) {
-      change_stream_names.append(
-          column->change_streams_explicitly_tracking_column()[i]->Name());
-    }
-    return error::DropColumnWithChangeStream(
-        column->table()->Name(), column->Name(),
-        column->change_streams_explicitly_tracking_column().size(),
-        change_stream_names);
-  }
   if (column->is_deleted()) {
+    std::vector<const ChangeStream*> explicit_change_streams =
+        column->change_streams_explicitly_tracking_column();
+    if (!explicit_change_streams.empty()) {
+      return error::DropColumnWithChangeStream(
+          column->table()->Name(), column->Name(),
+          explicit_change_streams.size(),
+          JoinChangeStreamNames(explicit_change_streams));
+    }
     return absl::OkStatus();
   }
 
