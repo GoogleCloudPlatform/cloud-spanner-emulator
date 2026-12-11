@@ -111,6 +111,6 @@ def spangres_error_catalog(
             "//third_party/spanner_pg/postgres_includes",
             "//third_party/spanner_pg/errors:errors",
             "//third_party/spanner_pg/errors:errors_cc_proto",
-            "@com_google_googlesql//googlesql/base:no_destructor",
+            "@com_google_absl//absl/base:no_destructor",
         ],
     )

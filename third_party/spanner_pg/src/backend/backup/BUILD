@@ -66,8 +66,8 @@ cc_library(
     deps = [
         "//third_party/spanner_pg/src/include",
         "@lz4",
-        "@net_zstd//:zstdlib",
         "@zlib",
+        "@zstd",
     ],
     alwayslink = 1,
 )

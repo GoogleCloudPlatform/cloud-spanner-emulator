@@ -134,8 +134,8 @@ cc_library(
         "//third_party/spanner_pg/src/include",
         "//third_party/spanner_pg/src/include:kwlist_d_header",
         "//third_party/spanner_pg/src/port:port_srv",
-        "@net_zstd//:zstdlib",
         "@zlib",
+        "@zstd",
     ],
 )
 
@@ -158,8 +158,8 @@ cc_library(
         "//third_party/spanner_pg/src/include",
         "//third_party/spanner_pg/src/include:kwlist_d_header",
         "//third_party/spanner_pg/src/port:port_frontend",
-        "@net_zstd//:zstdlib",
         "@zlib",
+        "@zstd",
     ],
 )
 

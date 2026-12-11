@@ -39,7 +39,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
-#include "googlesql/base/no_destructor.h"
+#include "absl/base/no_destructor.h"
 #include "absl/status/status.h"
 #include "third_party/spanner_pg/datatypes/common/numeric_core.h"
 #include "third_party/spanner_pg/datatypes/extended/pg_jsonb_type.h"
@@ -90,7 +90,7 @@ static const ConversionMap& GetConversionMap() {
   static const googlesql::Type* gsql_pg_numeric =
       spangres::datatypes::GetPgNumericType();
 
-  static const googlesql_base::NoDestructor<ConversionMap> kConversionMap({
+  static const absl::NoDestructor<ConversionMap> kConversionMap({
       // PG.JSONB -> <TYPE>
       {{gsql_pg_jsonb, gsql_bool}, PgJsonbToBoolConversion},
       {{gsql_pg_jsonb, gsql_double}, PgJsonbToDoubleConversion},

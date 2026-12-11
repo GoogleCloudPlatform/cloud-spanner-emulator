@@ -56,5 +56,6 @@ cc_library(
         "@com_google_absl//absl/strings",
         "@com_google_googlesql//googlesql/public:function",
         "@com_google_googlesql//googlesql/public:type",
+        "@com_google_protobuf//:protobuf_lite",
     ],
 )

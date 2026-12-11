@@ -50,8 +50,7 @@ void GenerateKeywordsRules(
         reserved_keywords,
     const google::spanner::emulator::backend::CaseInsensitiveStringSet&
         pseudo_reserved_keywords) {
-  std::set<std::string> reserved_defs, gsql_extra_reserved_defs, pseudo_defs,
-      pseudo_refs, all_refs;
+  std::set<std::string> reserved_defs, pseudo_defs, pseudo_refs, all_refs;
 
   for (absl::string_view reserved : reserved_keywords) {
     const std::string upper = ToToken(reserved);

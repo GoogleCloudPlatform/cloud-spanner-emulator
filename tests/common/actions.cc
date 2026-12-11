@@ -46,7 +46,7 @@
 #include "common/errors.h"
 #include "common/limits.h"
 #include "googlesql/base/status_macros.h"
-#include "nlohmann/json_fwd.hpp"
+#include "nlohmann/json.hpp"
 #include "nlohmann/json.hpp"
 
 namespace google {

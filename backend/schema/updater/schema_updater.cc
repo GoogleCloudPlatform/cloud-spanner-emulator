@@ -1451,7 +1451,31 @@ template <typename Modifier>
 absl::Status SchemaUpdaterImpl::SetDatabaseOptions(
     const ::google::protobuf::RepeatedPtrField<ddl::SetOption>& set_options,
     const database_api::DatabaseDialect& dialect, Modifier* modifier) {
-  modifier->set_options(set_options);
+  // Merge incoming options into the existing list because ALTER DATABASE only
+  // modifies the options it names, updating existing options in place and
+  // deleting options cleared via NULL or RESET.
+  ::google::protobuf::RepeatedPtrField<ddl::SetOption> updated_options =
+      modifier->get()->options();
+  for (const ddl::SetOption& option : set_options) {
+    bool updated_existing = false;
+    for (int i = 0; i < updated_options.size();) {
+      if (updated_options.Get(i).option_name() != option.option_name()) {
+        ++i;
+        continue;
+      }
+      if (!option.has_null_value() && !updated_existing) {
+        *updated_options.Mutable(i) = option;
+        updated_existing = true;
+        ++i;
+      } else {
+        updated_options.DeleteSubrange(i, 1);
+      }
+    }
+    if (!option.has_null_value() && !updated_existing) {
+      *updated_options.Add() = option;
+    }
+  }
+  modifier->set_options(updated_options);
   for (const ddl::SetOption& option : set_options) {
     if (absl::StripPrefix(option.option_name(), "spanner.internal.cloud_") ==
         ddl::kDefaultSequenceKindOptionName) {
@@ -4314,27 +4338,31 @@ absl::StatusOr<const Index*> SchemaUpdaterImpl::CreateIndex(
   const std::string* interleave_in_table =
       ddl_index.has_interleave_in_table() ? &ddl_index.interleave_in_table()
                                           : nullptr;
-  auto index_pk = std::vector<ddl::KeyPartClause>(ddl_index.key().begin(),
-                                                  ddl_index.key().end());
+  const auto index_pk = std::vector<ddl::KeyPartClause>(ddl_index.key().begin(),
+                                                        ddl_index.key().end());
   bool is_unique = ddl_index.unique();
   bool is_null_filtered = ddl_index.null_filtered();
 
-  // Set the column name to an expression index injected column name. The naming
-  // convention for the column is based on the assumption that an index and its
-  // base table must be in the same named schema. Otherwise, this naming
-  // convention could cause naming conflicts.
+  // Set the injected column name on a separate copy so `index_pk` retains the
+  // original declared key parts. The naming convention for the column is based
+  // on the assumption that an index and its base table must be in the same
+  // named schema. Otherwise, this naming convention could cause naming
+  // conflicts.
+  std::vector<ddl::KeyPartClause> injected_index_pk;
   int k = 0;
-  for (ddl::KeyPartClause& ddl_key_part : index_pk) {
+  for (const ddl::KeyPartClause& ddl_key_part : index_pk) {
     if (ddl_key_part.has_expression_index()) {
-      std::string key_name =
-          CreateExpressionIndexInjectedColumnName(ddl_index.index_name(), k);
-      ddl_key_part.set_key_name(key_name);
+      ddl::KeyPartClause injected_key_part = ddl_key_part;
+      injected_key_part.set_key_name(
+          CreateExpressionIndexInjectedColumnName(ddl_index.index_name(), k));
+      injected_index_pk.push_back(std::move(injected_key_part));
       ++k;
     }
   }
-  if (k > 0) {
+  if (!injected_index_pk.empty()) {
     GOOGLESQL_RETURN_IF_ERROR(AddGeneratedColumnsForExpressionIndex(
-        ddl_index.index_base_name(), index_pk, dialect, indexed_table));
+        ddl_index.index_base_name(), injected_index_pk, dialect,
+        indexed_table));
   }
 
   const Index* index =
@@ -4840,6 +4868,7 @@ absl::StatusOr<const Index*> SchemaUpdaterImpl::CreateIndexHelper(
   for (const ddl::KeyPartClause& ddl_key_part : table_pk) {
     if (ddl_key_part.has_expression_index()) {
       builder.set_expression_index_type(true);
+      builder.set_expression_index_key_parts(table_pk);
       break;
     }
   }

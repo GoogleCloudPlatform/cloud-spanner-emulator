@@ -1,4 +1,4 @@
-# Test cases for GoogleSQL default transaction isolation and read lock mode database options.
+# Test cases for GoogleSQL database options (default transaction isolation, read lock mode, and score_version).
 ALTER DATABASE db SET OPTIONS (default_transaction_isolation = 'repeatable read');
 --
 ALTER DATABASE db SET OPTIONS (default_transaction_isolation = 'repeatable read');
@@ -38,4 +38,8 @@ Error in non-idempotent operation: Error parsing Spanner DDL statement: ALTER DA
 ALTER DATABASE db SET OPTIONS (default_read_lock_mode = 1);
 --
 Error in non-idempotent operation: Error parsing Spanner DDL statement: ALTER DATABASE db SET OPTIONS (default_read_lock_mode = 1) : Unexpected value for option: default_read_lock_mode. Supported option values are strings and NULL.
+==
+ALTER DATABASE db SET OPTIONS (score_version = 1);
+--
+ALTER DATABASE db SET OPTIONS (score_version = 1);
 ==

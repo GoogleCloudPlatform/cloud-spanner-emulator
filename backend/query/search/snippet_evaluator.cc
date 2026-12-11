@@ -37,7 +37,7 @@
 #include "backend/query/search/tokenizer.h"
 #include "common/errors.h"
 #include "googlesql/base/status_macros.h"
-#include "nlohmann/json_fwd.hpp"
+#include "nlohmann/json.hpp"
 #include "nlohmann/json.hpp"
 #include "re2/re2.h"
 
@@ -73,7 +73,6 @@ SnippetEvaluator::MatchSnippets(absl::string_view target,
 
   RE2 regex(pattern);
   std::string match;
-  std::string snippet;
 
   bool match_found = false;
   while (RE2::FindAndConsume(&target, regex, &match)) {

@@ -41,7 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN ln -s /usr/bin/python3 /usr/bin/python
 
 # Install Bazelisk
-ENV USE_BAZEL_VERSION=7.6.1
+ENV USE_BAZEL_VERSION=9.3.2
 ARG TARGETARCH
 RUN wget -O /usr/local/bin/bazel https://github.com/bazelbuild/bazelisk/releases/download/v1.17.0/bazelisk-linux-${TARGETARCH} \
     && chmod +x /usr/local/bin/bazel

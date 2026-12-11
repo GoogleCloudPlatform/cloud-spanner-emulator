@@ -5177,6 +5177,136 @@ TEST_P(InformationSchemaTest, Queues) {
   }
 }
 
+TEST_P(InformationSchemaTest, LocalityGroupOptions) {
+  if (in_prod_env()) {
+    GTEST_SKIP() << "Tiered storage locality group options are not enabled by "
+                    "default in the prod test environment.";
+  }
+
+  constexpr absl::string_view kQuery = R"sql(
+      SELECT locality_group_name, option_name, option_value
+      FROM information_schema.locality_group_options
+      ORDER BY locality_group_name, option_name
+    )sql";
+
+  // Before any DDL, only the implicit default locality group is present.
+  EXPECT_THAT(Query(std::string(kQuery)),
+              IsOkAndHoldsRows({
+                  {"default", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"default", "storage", "ssd"},
+              }));
+
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK(UpdateSchema({
+        "CREATE LOCALITY GROUP plain",
+        "CREATE LOCALITY GROUP ssd_group STORAGE 'ssd'",
+        "CREATE LOCALITY GROUP hdd_group STORAGE 'hdd' "
+        "SSD_TO_HDD_SPILL_TIMESPAN '10d'",
+        "CREATE LOCALITY GROUP spill_group SSD_TO_HDD_SPILL_TIMESPAN '1h'",
+    }));
+  } else {
+    GOOGLESQL_ASSERT_OK(UpdateSchema({
+        "CREATE LOCALITY GROUP plain",
+        "CREATE LOCALITY GROUP ssd_group OPTIONS (storage = 'ssd')",
+        "CREATE LOCALITY GROUP hdd_group OPTIONS "
+        "(storage = 'hdd', ssd_to_hdd_spill_timespan = '10d')",
+        "CREATE LOCALITY GROUP spill_group OPTIONS "
+        "(ssd_to_hdd_spill_timespan = '1h')",
+    }));
+  }
+
+  EXPECT_THAT(Query(std::string(kQuery)),
+              IsOkAndHoldsRows({
+                  {"default", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"default", "storage", "ssd"},
+                  {"hdd_group", "ssd_to_hdd_spill_timespan", "10d"},
+                  {"hdd_group", "storage", "hdd"},
+                  {"plain", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"plain", "storage", "ssd"},
+                  {"spill_group", "ssd_to_hdd_spill_timespan", "1h"},
+                  {"spill_group", "storage", "ssd"},
+                  {"ssd_group", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"ssd_group", "storage", "ssd"},
+              }));
+
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK(UpdateSchema({
+        "ALTER LOCALITY GROUP hdd_group STORAGE NULL "
+        "SSD_TO_HDD_SPILL_TIMESPAN NULL",
+        "DROP LOCALITY GROUP spill_group",
+    }));
+  } else {
+    GOOGLESQL_ASSERT_OK(UpdateSchema({
+        "ALTER LOCALITY GROUP hdd_group SET OPTIONS "
+        "(storage = NULL, ssd_to_hdd_spill_timespan = NULL)",
+        "DROP LOCALITY GROUP spill_group",
+    }));
+  }
+
+  EXPECT_THAT(Query(std::string(kQuery)),
+              IsOkAndHoldsRows({
+                  {"default", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"default", "storage", "ssd"},
+                  {"hdd_group", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"hdd_group", "storage", "ssd"},
+                  {"plain", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"plain", "storage", "ssd"},
+                  {"ssd_group", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"ssd_group", "storage", "ssd"},
+              }));
+
+  // Overriding `default` updates groups without an explicit `storage` option
+  // while leaving explicit overrides intact.
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK(UpdateSchema({
+        R"sql(ALTER LOCALITY GROUP "default" STORAGE 'hdd')sql",
+    }));
+  } else {
+    GOOGLESQL_ASSERT_OK(UpdateSchema({
+        "ALTER LOCALITY GROUP default SET OPTIONS (storage = 'hdd')",
+    }));
+  }
+
+  EXPECT_THAT(Query(std::string(kQuery)),
+              IsOkAndHoldsRows({
+                  {"default", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"default", "storage", "hdd"},
+                  {"hdd_group", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"hdd_group", "storage", "hdd"},
+                  {"plain", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"plain", "storage", "hdd"},
+                  {"ssd_group", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"ssd_group", "storage", "ssd"},
+              }));
+
+  // Resetting `default` storage to NULL restores 'ssd' for `default` and
+  // inheriting groups, while `ssd_to_hdd_spill_timespan` on `default` does not
+  // propagate to other groups.
+  if (GetParam() == POSTGRESQL) {
+    GOOGLESQL_ASSERT_OK(UpdateSchema({
+        R"sql(ALTER LOCALITY GROUP "default" STORAGE NULL )sql"
+        "SSD_TO_HDD_SPILL_TIMESPAN '5d'",
+    }));
+  } else {
+    GOOGLESQL_ASSERT_OK(UpdateSchema({
+        "ALTER LOCALITY GROUP default SET OPTIONS "
+        "(storage = NULL, ssd_to_hdd_spill_timespan = '5d')",
+    }));
+  }
+
+  EXPECT_THAT(Query(std::string(kQuery)),
+              IsOkAndHoldsRows({
+                  {"default", "ssd_to_hdd_spill_timespan", "5d"},
+                  {"default", "storage", "ssd"},
+                  {"hdd_group", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"hdd_group", "storage", "ssd"},
+                  {"plain", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"plain", "storage", "ssd"},
+                  {"ssd_group", "ssd_to_hdd_spill_timespan", Ns()},
+                  {"ssd_group", "storage", "ssd"},
+              }));
+}
+
 }  // namespace
 
 }  // namespace test

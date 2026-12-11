@@ -284,17 +284,24 @@ void Schema::DumpIndex(const Index* index,
   if (index->parent() != nullptr) {
     create_index.set_interleave_in_table(index->parent()->Name());
   }
-  for (const KeyColumn* key_column : index->key_columns()) {
-    ddl::KeyPartClause* key_part_clause = create_index.add_key();
-    key_part_clause->set_key_name(key_column->column()->Name());
-    if (!key_column->is_descending() && key_column->is_nulls_last()) {
-      key_part_clause->set_order(ddl::KeyPartClause::ASC_NULLS_LAST);
-    } else if (key_column->is_descending() && !key_column->is_nulls_last()) {
-      key_part_clause->set_order(ddl::KeyPartClause::DESC_NULLS_FIRST);
-    } else {
-      key_part_clause->set_order(key_column->is_descending()
-                                     ? ddl::KeyPartClause::DESC
-                                     : ddl::KeyPartClause::ASC);
+  if (index->is_expression_index()) {
+    for (const ddl::KeyPartClause& key_part :
+         index->expression_index_key_parts()) {
+      *create_index.add_key() = key_part;
+    }
+  } else {
+    for (const KeyColumn* key_column : index->key_columns()) {
+      ddl::KeyPartClause* key_part_clause = create_index.add_key();
+      key_part_clause->set_key_name(key_column->column()->Name());
+      if (!key_column->is_descending() && key_column->is_nulls_last()) {
+        key_part_clause->set_order(ddl::KeyPartClause::ASC_NULLS_LAST);
+      } else if (key_column->is_descending() && !key_column->is_nulls_last()) {
+        key_part_clause->set_order(ddl::KeyPartClause::DESC_NULLS_FIRST);
+      } else {
+        key_part_clause->set_order(key_column->is_descending()
+                                       ? ddl::KeyPartClause::DESC
+                                       : ddl::KeyPartClause::ASC);
+      }
     }
   }
   for (const Column* stored_column : index->stored_columns()) {
@@ -594,11 +601,8 @@ void DumpPropertyGraph(const PropertyGraph* graph,
 void DumpDatabaseOptions(const DatabaseOptions* database_option,
                          ddl::AlterDatabase& alter_database) {
   alter_database.set_db_name(database_option->Name());
-  for (const auto& option : database_option->options()) {
-    ddl::SetOption* set_option =
-        alter_database.mutable_set_options()->add_options();
-    set_option->set_option_name(option.option_name());
-    set_option->set_string_value(option.string_value());
+  for (const ddl::SetOption& option : database_option->options()) {
+    *alter_database.mutable_set_options()->add_options() = option;
   }
 }
 
@@ -652,6 +656,9 @@ ddl::DDLStatementList Schema::Dump() const {
         ddl_statements.add_statement()->mutable_create_table();
     create_table->set_table_name(table->Name());
     for (const Column* column : table->columns()) {
+      if (column->is_expression_index_injected_column()) {
+        continue;
+      }
       DumpColumn(column, *create_table->add_column());
     }
 
@@ -780,7 +787,7 @@ ddl::DDLStatementList Schema::Dump() const {
         *ddl_statements.add_statement()->mutable_create_change_stream());
   }
 
-  if (database_options_ != nullptr) {
+  if (database_options_ != nullptr && !database_options_->options().empty()) {
     DumpDatabaseOptions(
         database_options_,
         *ddl_statements.add_statement()->mutable_alter_database());

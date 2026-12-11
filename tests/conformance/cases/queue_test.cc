@@ -369,6 +369,10 @@ TEST_P(QueueTest, ReceiveAndRenewLeaseTvfs) {
   // Future-dated message must be filtered out by RECEIVE_<queue>.
   GOOGLESQL_ASSERT_OK(Send(queue_name, 3, "future-task", absl::Now() + absl::Hours(1)));
 
+  // Use a 5s max_duration with Receive() so cold first-query initialization
+  // does not exhaust the window before messages arrive, while closing the
+  // stream immediately once both rows arrive so the 10s initial lease does not
+  // expire before RENEWLEASE_<queue> runs.
   std::string receive_sql = GetParam() == DatabaseDialect::POSTGRESQL ? R"sql(
         SELECT
           id,
@@ -377,7 +381,7 @@ TEST_P(QueueTest, ReceiveAndRenewLeaseTvfs) {
           spanner_lease_expiration_timestamp,
           spanner_lease_token,
           spanner_last_batch_message
-        FROM spanner.receive_test_queue(10, 1, '1s')
+        FROM spanner.receive_test_queue(10, 1, '5s')
       )sql"
                                                                       : R"sql(
         SELECT
@@ -387,10 +391,11 @@ TEST_P(QueueTest, ReceiveAndRenewLeaseTvfs) {
           SpannerLeaseExpirationTimestamp,
           SpannerLeaseToken,
           SpannerLastBatchMessage
-        FROM RECEIVE_TestQueue(max_batch_size => 10, max_duration => '1s')
+        FROM RECEIVE_TestQueue(max_batch_size => 10, max_duration => '5s')
       )sql";
 
-  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<ValueRow> received_rows, Query(receive_sql));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::vector<ValueRow> received_rows,
+                       Receive(receive_sql, /*expected_rows=*/2));
 
   ASSERT_EQ(received_rows.size(), 2);
   EXPECT_EQ(received_rows[0].values()[0], Value(int64_t{1}));

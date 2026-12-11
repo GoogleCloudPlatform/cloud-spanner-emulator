@@ -40,7 +40,7 @@
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/value.h"
-#include "googlesql/base/no_destructor.h"
+#include "absl/base/no_destructor.h"
 #include "absl/flags/flag.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -242,13 +242,13 @@ class PostgresOidMapping : public PostgresTypeMapping {
 };
 
 const PostgresTypeMapping* PgNumericMapping() {
-  static const googlesql_base::NoDestructor<PostgresNumericMapping> s_pg_numeric_mapping(
+  static const absl::NoDestructor<PostgresNumericMapping> s_pg_numeric_mapping(
       GetTypeFactory());
   return s_pg_numeric_mapping.get();
 }
 
 const PostgresTypeMapping* PgNumericArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_numeric_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/NUMERICARRAYOID,
           /*element_type=*/types::PgNumericMapping(), /*mapped_type=*/
@@ -258,13 +258,13 @@ const PostgresTypeMapping* PgNumericArrayMapping() {
 }
 
 const PostgresTypeMapping* PgJsonbMapping() {
-  static const googlesql_base::NoDestructor<PostgresJsonbMapping> s_pg_jsonb_mapping(
+  static const absl::NoDestructor<PostgresJsonbMapping> s_pg_jsonb_mapping(
       GetTypeFactory());
   return s_pg_jsonb_mapping.get();
 }
 
 const PostgresTypeMapping* PgJsonbArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_jsonb_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/JSONBARRAYOID,
           /*element_type=*/types::PgJsonbMapping(), /*mapped_type=*/
@@ -274,13 +274,13 @@ const PostgresTypeMapping* PgJsonbArrayMapping() {
 }
 
 const PostgresTypeMapping* PgOidMapping() {
-  static const googlesql_base::NoDestructor<PostgresOidMapping> s_pg_oid_mapping(
+  static const absl::NoDestructor<PostgresOidMapping> s_pg_oid_mapping(
       GetTypeFactory());
   return s_pg_oid_mapping.get();
 }
 
 const PostgresTypeMapping* PgOidArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_oid_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/OIDARRAYOID,
           /*element_type=*/types::PgOidMapping(), /*mapped_type=*/

@@ -41,13 +41,22 @@ namespace interfaces {
 //
 // Abstract base class representing a class whose instances tell a given
 // Spangres thread (parser instance, analyzer instance, etc)
-// whether it is permitted to allocate more memory.  Spangres only uses this
-// interface through a thread local, so implementations need not be thread-safe.
+// whether it is permitted to allocate more memory or whether the current
+// operation has been cancelled. Spangres only invokes this interface through a
+// thread local, so `TryAdditionalReserve()` need not be thread-safe; however,
+// `IsCancelled()` typically observes cancellation signalled from another thread
+// (see below).
 // TODO: Move this to the Spanner dev branch once it's stabilized.
 class MemoryReservationManager {
  public:
   // Return true if an additional memory reservation of `size` is permitted.
   virtual bool TryAdditionalReserve(size_t size) = 0;
+
+  // Return true if the current operation has been cancelled.
+  // Polled in hot loops (e.g., regex compilation/execution) while cancellation
+  // is typically signalled concurrently from another thread, so overrides
+  // should be cheap and safe for concurrent reads (e.g., an atomic load).
+  virtual bool IsCancelled() const { return false; }
 
   virtual ~MemoryReservationManager() {}
 };

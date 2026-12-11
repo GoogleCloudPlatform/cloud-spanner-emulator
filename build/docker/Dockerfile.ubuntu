@@ -57,7 +57,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN ln -s /usr/bin/python3 /usr/bin/python
 
 # Install Bazelisk
-ENV USE_BAZEL_VERSION=7.6.1
+ENV USE_BAZEL_VERSION=9.3.2
 ARG TARGETARCH
 RUN wget -O /usr/local/bin/bazel https://github.com/bazelbuild/bazelisk/releases/download/v1.17.0/bazelisk-linux-${TARGETARCH} \
     && chmod +x /usr/local/bin/bazel
@@ -69,9 +69,10 @@ ARG BAZEL_JOBS=""
 ARG GCC_MEMORY_COPTS=""
 
 # Build GoogleSQL to cache it for reuse in subsequent Docker builds.
-# GoogleSQL can take 3h+ to build, so caching it saves a lot of time.
+# GoogleSQL can take 3h+ to build, so caching it saves time when fixing
+# build issues.
 WORKDIR /src
-COPY build/bazel build/bazel/
+COPY build/bazel/BUILD build/bazel/farmhash.BUILD build/bazel/googlesql.patch build/bazel/grpc.patch build/bazel/
 COPY MODULE.bazel MODULE.bazel.lock* .bazelversion .bazelrc BUILD.bazel \
     requirements.txt go.mod go.sum ./
 RUN bazel build -c opt ${BAZEL_JOBS} ${GCC_MEMORY_COPTS} \

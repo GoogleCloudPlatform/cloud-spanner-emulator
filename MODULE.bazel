@@ -28,18 +28,17 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 # Generic Bazel Support                                                        #
 ################################################################################
 
-bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "grpc_ecosystem_grpc_gateway", version = "2.27.6")
-bazel_dep(name = "rules_proto_grpc_grpc_gateway", version = "5.0.1")
 bazel_dep(name = "javacc", version = "7.0.13")
-bazel_dep(name = "rules_cc", version = "0.2.14")
+bazel_dep(name = "rules_cc", version = "0.2.22")
 bazel_dep(name = "rules_go", version = "0.60.0", repo_name = "io_bazel_rules_go")
-bazel_dep(name = "rules_java", version = "9.0.3")
-bazel_dep(name = "rules_pkg", version = "1.0.1")
+bazel_dep(name = "rules_java", version = "9.3.0")
+bazel_dep(name = "rules_pkg", version = "1.3.0")
 bazel_dep(name = "rules_proto", version = "7.1.0")
 bazel_dep(name = "rules_proto_grpc_go", version = "5.8.0")
-bazel_dep(name = "rules_python", version = "1.8.3")
-bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_python", version = "2.5.1")
+bazel_dep(name = "platforms", version = "1.1.0")
 
 ################################################################################
 # C Toolchain                                                                   #
@@ -53,11 +52,10 @@ register_toolchains("@gcc_toolchain//:all")
 # GoogleAPIs                                                                   #
 ################################################################################
 
-bazel_dep(name = "googleapis", version = "0.0.0-20260223-edfe7983", repo_name = "com_google_googleapis")
-bazel_dep(name = "googleapis-cc", version = "1.0.0")
-bazel_dep(name = "googleapis-grpc-cc", version = "1.0.0")
-bazel_dep(name = "googleapis-go", version = "1.0.0")
-bazel_dep(name = "googleapis-rules-registry", version = "1.0.0")
+bazel_dep(name = "googleapis", version = "0.0.0-20261103-57aa4dbc", repo_name = "com_google_googleapis")
+bazel_dep(name = "googleapis-cc", version = "1.1.5")
+bazel_dep(name = "googleapis-grpc-cc", version = "1.1.5")
+bazel_dep(name = "googleapis-rules-registry", version = "1.1.5")
 
 ################################################################################
 # Java Libraries                                                                   #
@@ -66,7 +64,7 @@ bazel_dep(name = "googleapis-rules-registry", version = "1.0.0")
 java_toolchains = use_extension("@rules_java//java:extensions.bzl", "toolchains")
 use_repo(java_toolchains, "local_jdk")
 
-bazel_dep(name = "rules_jvm_external", version = "6.8")
+bazel_dep(name = "rules_jvm_external", version = "7.2")
 
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 use_repo(maven, "maven")
@@ -77,10 +75,10 @@ maven.install(
         "com.google.code.findbugs:jsr305:3.0.2",
         "com.google.code.gson:gson:2.11.0",
         "com.google.errorprone:error_prone_annotations:2.30.0",
-        "com.google.guava:guava:32.1.3-jre",
+        "com.google.guava:guava:33.7.2-jre",
         "com.google.truth:truth:1.4.2",
-        "io.netty:netty-common:4.1.124.Final",
-        "io.netty:netty-transport:4.1.124.Final",
+        "io.netty:netty-common:4.2.17.Final",
+        "io.netty:netty-transport:4.2.17.Final",
         "io.opencensus:opencensus-api:0.31.0",
         "io.opencensus:opencensus-contrib-grpc-metrics:0.31.0",
         "junit:junit:4.13.2",
@@ -98,7 +96,7 @@ maven.install(
 # Golang Libraries                                                             #
 ################################################################################
 
-bazel_dep(name = "gazelle", version = "0.45.0", repo_name = "bazel_gazelle")
+bazel_dep(name = "gazelle", version = "0.47.0", repo_name = "bazel_gazelle")
 
 go_sdk = use_extension("@io_bazel_rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.download(
@@ -116,7 +114,6 @@ use_repo(
     "com_github_golang_protobuf",
     "com_github_grpc_ecosystem_grpc_gateway_v2",
     "com_google_cloud_go_spanner",
-    "in_gopkg_yaml_v3",
     "org_golang_google_genproto",
     "org_golang_google_genproto_googleapis_api",
     "org_golang_google_genproto_googleapis_rpc",
@@ -155,12 +152,6 @@ go_deps.gazelle_override(
     directives = [
         "gazelle:proto disable_global",
     ],
-    path = "gopkg.in/yaml.v3",
-)
-go_deps.gazelle_override(
-    directives = [
-        "gazelle:proto disable_global",
-    ],
     path = "github.com/grpc-ecosystem/grpc-gateway/v2",
 )
 go_deps.gazelle_override(
@@ -186,38 +177,37 @@ go_deps.gazelle_override(
 # C++ Libraries                                                                #
 ################################################################################
 
-bazel_dep(name = "re2", version = "2025.11.5", repo_name = "com_googlesource_code_re2")
-archive_override(
-    module_name = "re2",
-    integrity = "sha256-h/YCnS9t6KoCNlQkCgOtqQ6HbOmkZ24ljdAepMJv/Wc=",
-    strip_prefix = "re2-2025-11-05",
-    urls = ["https://github.com/google/re2/archive/refs/tags/2025-11-05.tar.gz"],
-)
+bazel_dep(name = "re2", version = "2025-11-05.bcr.1", repo_name = "com_googlesource_code_re2")
+bazel_dep(name = "cpp-httplib", version = "0.46.0")
+bazel_dep(name = "riegeli", version = "0.0.0-20261106-1290c60", repo_name = "com_googlesource_code_riegeli")
 
-bazel_dep(name = "cpp-httplib", version = "0.22.0")
-bazel_dep(name = "riegeli", version = "0.0.0-20250822-9f2744d", repo_name = "com_googlesource_code_riegeli")
-bazel_dep(name = "protobuf", version = "33.4", repo_name = "com_google_protobuf")
-bazel_dep(name = "abseil-cpp", version = "20260107.1", repo_name = "com_google_absl")
-bazel_dep(name = "googletest", version = "1.17.0.bcr.2", repo_name = "com_google_googletest")
-bazel_dep(name = "google_cloud_cpp", version = "3.1.0", repo_name = "com_github_googleapis_google_cloud_cpp")
-bazel_dep(name = "grpc", version = "1.76.0", repo_name = "com_github_grpc_grpc")
+# TODO: Move from 38.0-rc1 to stable 38.0 once released on BCR.
+bazel_dep(name = "protobuf", version = "38.0-rc1", repo_name = "com_google_protobuf")
+bazel_dep(name = "abseil-cpp", version = "20260817.0", repo_name = "com_google_absl")
+bazel_dep(name = "googletest", version = "1.18.0.bcr.1", repo_name = "com_google_googletest")
+bazel_dep(name = "google_cloud_cpp", version = "3.14.0", repo_name = "com_github_googleapis_google_cloud_cpp")
+bazel_dep(name = "grpc", version = "1.85.1", repo_name = "com_github_grpc_grpc")
+
+# 1. Add implicit grpc::Status -> absl::Status conversion in
+#    include/grpcpp/impl/status.h for C++ test helpers/matchers (grpc.patch).
+# 2. Remove checked-in CMake UPB headers in src/core/ext/{upb-gen,upbdefs-gen}
+#    that shadow Bazel-generated well-known-type UPB headers under Bazel 9
+#    (https://github.com/grpc/grpc/issues/43924).
+# 3. protobuf 37.0+ split C++ upb reflection headers (def.hpp, message.hpp)
+#    out of //upb/reflection into //upb/reflection:reflection_cc, whereas
+#    grpc 1.85.1 still depends only on @com_google_protobuf//upb/reflection.
 single_version_override(
     module_name = "grpc",
-    # Patches applied:
-    # - Adding implicit conversion between grpc::Status and absl::Status
-    # - Add missing include for std::any_of
+    patch_cmds = [
+        "rm -rf src/core/ext/upb-gen src/core/ext/upbdefs-gen",
+        "sed -i.bak 's|\"@com_google_protobuf//upb/reflection\"|\"@com_google_protobuf//upb/reflection\", \"@com_google_protobuf//upb/reflection:reflection_cc\"|g' BUILD src/core/BUILD test/core/xds/BUILD && rm -f BUILD.bak src/core/BUILD.bak test/core/xds/BUILD.bak",
+    ],
     patch_strip = 1,
     patches = ["//build/bazel:grpc.patch"],
-    version = "1.76.0",
+    version = "1.85.1",
 )
 
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.1", repo_name = "json")
-
-# Pinning to 3.12.bcr.1
-single_version_override(
-    module_name = "nlohmann_json",
-    version = "3.12.0.bcr.1",
-)
 
 http_archive(
     name = "com_google_farmhash",
@@ -227,20 +217,20 @@ http_archive(
     url = "https://github.com/google/farmhash/archive/816a4ae622e964763ca0862d9dbd19324a1eaf45.tar.gz",
 )
 
-bazel_dep(name = "google_benchmark", version = "1.8.3", repo_name = "com_github_google_benchmark")
+bazel_dep(name = "google_benchmark", version = "1.9.5", repo_name = "com_github_google_benchmark")
 
 # Memory allocator linked into all binaries, see --custom_malloc in .bazelrc.
-bazel_dep(name = "tcmalloc", version = "0.0.0-20250927-12f2552")
-bazel_dep(name = "googlesql", version = "2026.7.2", repo_name = "com_google_googlesql")
+bazel_dep(name = "tcmalloc", version = "0.0.0-20260818-15db23d")
+bazel_dep(name = "googlesql", version = "2026.11.3", repo_name = "com_google_googlesql")
 archive_override(
     module_name = "googlesql",
     # Patches applied:
     # - Give visibility to GoogleSQL's base library to reuse some utilities
-    integrity = "sha256-9zT65nfWcsYaJ41WJHO/iuLQF/R9TdKzf6Jh5RNoUng=",
+    integrity = "sha256-wxhgW6m3cWW2jWP1JSIYhDPF9wxyvYmy8jv5ev2tKac=",
     patch_strip = 1,
     patches = ["//build/bazel:googlesql.patch"],
-    strip_prefix = "googlesql-2026.7.2",
-    urls = ["https://github.com/google/googlesql/archive/refs/tags/2026.7.2.zip"],
+    strip_prefix = "googlesql-2026.11.3",
+    urls = ["https://github.com/google/googlesql/archive/refs/tags/2026.11.3.zip"],
 )
 
 ################################################################################
@@ -268,17 +258,9 @@ use_repo(pip, "pypi_cloud_spanner_emulator")
 # Libraries for PostgreSQL interface                                           #
 ################################################################################
 
-bazel_dep(name = "lz4", version = "1.9.4")
-
-http_archive(
-    name = "net_zstd",
-    build_file = "//build/bazel:net_zstd.BUILD",
-    sha256 = "3b1c3b46e416d36931efd34663122d7f51b550c87f74de2d38249516fe7d8be5",
-    strip_prefix = "zstd-1.5.6/lib",
-    urls = ["https://github.com/facebook/zstd/archive/v1.5.6.zip"],
-)
-
-bazel_dep(name = "zlib", version = "1.3.1.bcr.8")
+bazel_dep(name = "lz4", version = "1.10.0.bcr.2")
+bazel_dep(name = "zstd", version = "1.5.7.bcr.3")
+bazel_dep(name = "zlib", version = "1.4")
 
 ################################################################################
 # Libraries for PostgreSQL Source                                              #

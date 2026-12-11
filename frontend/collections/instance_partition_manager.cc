@@ -26,6 +26,7 @@
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/synchronization/mutex.h"
+#include "absl/time/clock_interface.h"
 #include "common/errors.h"
 #include "frontend/entities/instance_partition.h"
 
@@ -93,7 +94,7 @@ InstancePartitionManager::CreateInstancePartition(
        std::make_shared<InstancePartition>(
            partition_uri, partition_proto.config(),
            partition_proto.display_name(), partition_proto.node_count(),
-           processing_units, googlesql_base::Clock::RealClock())});
+           processing_units, &absl::Clock::GetRealClock())});
   if (!inserted.second) {
     return error::InstancePartitionAlreadyExists(partition_uri);
   }

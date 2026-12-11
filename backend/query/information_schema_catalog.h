@@ -131,7 +131,6 @@ class InformationSchemaCatalog : public googlesql::SimpleCatalog {
       const Model& model, const Model::ModelColumn& column,
       absl::string_view column_kind,
       std::vector<std::vector<googlesql::Value>>* rows);
-  googlesql::Value ParseLocalityGroupOptions(ddl::SetOption option);
   void FillLocalityGroupOptionsTable();
 
   void FillPropertyGraphsTable();

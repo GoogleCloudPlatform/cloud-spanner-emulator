@@ -59,7 +59,7 @@
 #include "common/errors.h"
 #include "common/limits.h"
 #include "googlesql/base/status_macros.h"
-#include "nlohmann/json_fwd.hpp"
+#include "nlohmann/json.hpp"
 #include "nlohmann/json.hpp"
 #include "third_party/spanner_pg/datatypes/extended/spanner_extended_type.h"
 

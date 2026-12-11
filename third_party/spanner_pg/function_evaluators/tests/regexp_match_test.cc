@@ -279,6 +279,82 @@ TEST(RegexpMatchMemoryLimitTest,
   EXPECT_THAT(RegexpMatch("abc", "z"), IsOkAndHolds(IsNull()));
   CleanupRegexCache();
 }
+
+class CancellableMemoryReservationManager
+    : public StubMemoryReservationManager {
+ public:
+  explicit CancellableMemoryReservationManager(int cancel_after_checks)
+      : cancel_after_checks_(cancel_after_checks) {}
+
+  bool IsCancelled() const override {
+    return ++check_count_ >= cancel_after_checks_;
+  }
+
+  int check_count() const { return check_count_; }
+
+ private:
+  const int cancel_after_checks_;
+  mutable int check_count_ = 0;
+};
+
+TEST(RegexpMatchCancellationTest, CancelsMidDissectionAndRecovers) {
+  {
+    auto manager = std::make_unique<CancellableMemoryReservationManager>(
+        /*cancel_after_checks=*/2);
+    const CancellableMemoryReservationManager* manager_ptr = manager.get();
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(std::move(manager)));
+    // Odd-length all-'a' input forces repeated backref dissection retries.
+    EXPECT_THAT(RegexpMatch(std::string(10001, 'a'), "^(a*)\\1$"),
+                StatusIs(absl::StatusCode::kCancelled,
+                         HasSubstr("canceling statement due to user request")));
+    EXPECT_EQ(manager_ptr->check_count(), 2);
+    CleanupRegexCache();
+  }
+
+  // Cancellation unwind must not poison subsequent regex executions.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(
+            std::make_unique<StubMemoryReservationManager>()));
+    EXPECT_THAT(RegexpMatch("hello hello", "(\\w+) \\1"),
+                IsOkAndHolds(Pointee(ElementsAre(Optional(StrEq("hello"))))));
+    CleanupRegexCache();
+  }
+}
+
+TEST(RegexpMatchCancellationTest, CancelsDuringCompileAndRecovers) {
+  {
+    auto manager = std::make_unique<CancellableMemoryReservationManager>(
+        /*cancel_after_checks=*/1);
+    const CancellableMemoryReservationManager* manager_ptr = manager.get();
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(std::move(manager)));
+    // Bounded quantifiers force hundreds of NFA compilation steps inside
+    // pg_regcomp() while matching against "" would be O(1), ensuring
+    // cancellation triggers during RE_compile_and_cache() and unwinds past
+    // MemoryContextSwitchTo(oldcontext) cleanly.
+    EXPECT_THAT(RegexpMatch("", "a{1,200}b{1,200}"),
+                StatusIs(absl::StatusCode::kCancelled,
+                         HasSubstr("canceling statement due to user request")));
+    EXPECT_EQ(manager_ptr->check_count(), 1);
+    CleanupRegexCache();
+  }
+
+  // Subsequent compilation and matching on the same thread must succeed.
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::unique_ptr<spangres::MemoryContextPGArena> pg_arena,
+        spangres::MemoryContextPGArena::Init(
+            std::make_unique<StubMemoryReservationManager>()));
+    EXPECT_THAT(RegexpMatch("hello hello", "(\\w+) \\1"),
+                IsOkAndHolds(Pointee(ElementsAre(Optional(StrEq("hello"))))));
+    CleanupRegexCache();
+  }
+}
 }  // namespace
 }  // namespace postgres_translator::function_evaluators
 

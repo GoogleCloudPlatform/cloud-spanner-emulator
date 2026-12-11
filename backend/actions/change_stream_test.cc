@@ -48,7 +48,7 @@
 #include "tests/common/actions.h"
 #include "tests/common/schema_constructor.h"
 #include "tests/common/test.pb.h"
-#include "nlohmann/json_fwd.hpp"
+#include "nlohmann/json.hpp"
 #include "nlohmann/json.hpp"
 namespace google {
 namespace spanner {

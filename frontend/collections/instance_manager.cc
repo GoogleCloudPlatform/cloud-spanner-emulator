@@ -27,6 +27,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/synchronization/mutex.h"
+#include "absl/time/clock_interface.h"
 #include "common/errors.h"
 #include "frontend/common/labels.h"
 #include "googlesql/base/status_macros.h"
@@ -93,7 +94,7 @@ absl::StatusOr<std::shared_ptr<Instance>> InstanceManager::CreateInstance(
       {instance_uri,
        std::make_shared<Instance>(
            instance_uri, instance_proto.config(), instance_proto.display_name(),
-           processing_units, labels, googlesql_base::Clock::RealClock())});
+           processing_units, labels, &absl::Clock::GetRealClock())});
   if (!inserted.second) {
     return error::InstanceAlreadyExists(instance_uri);
   }

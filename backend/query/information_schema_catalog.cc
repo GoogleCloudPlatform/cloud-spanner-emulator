@@ -42,6 +42,7 @@
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/strip.h"
+#include "backend/common/utils.h"
 #include "backend/query/analyzer_options.h"
 #include "backend/query/info_schema_columns_metadata_values.h"
 #include "backend/query/spanner_sys_catalog.h"
@@ -134,7 +135,6 @@ static constexpr char kRowDeletionPolicyExpression[] =
 static constexpr char kTables[] = "TABLES";
 static constexpr char kDatabaseDialect[] = "database_dialect";
 static constexpr char kString[] = "STRING";
-static constexpr char kStringList[] = "STRING_LIST";
 static constexpr char kStringMax[] = "STRING(MAX)";
 static constexpr char kCharacterVarying[] = "character varying";
 static constexpr char kPublic[] = "public";
@@ -853,6 +853,18 @@ void InformationSchemaCatalog::FillDatabaseOptionsTable() {
     specific_kvs[kOptionName] = String(ddl::kDefaultReadLockModeOptionName);
     specific_kvs[kOptionValue] =
         String(default_schema_->options()->default_read_lock_mode().value());
+    rows.push_back(GetRowFromRowKVs(table, specific_kvs));
+  }
+
+  if (default_schema_->options() != nullptr &&
+      default_schema_->options()->score_version().has_value()) {
+    specific_kvs.clear();
+    specific_kvs[kCatalogName] = DialectTableCatalog();
+    specific_kvs[kSchemaName] = DialectDefaultSchema();
+    specific_kvs[kOptionType] = GetSpannerType(Int64Type(), std::nullopt);
+    specific_kvs[kOptionName] = String(ddl::kScoreVersionOptionName);
+    specific_kvs[kOptionValue] =
+        String(absl::StrCat(*default_schema_->options()->score_version()));
     rows.push_back(GetRowFromRowKVs(table, specific_kvs));
   }
 
@@ -3360,35 +3372,90 @@ void InformationSchemaCatalog::FillModelColumnOptionsTable(
   });
 }
 
-googlesql::Value InformationSchemaCatalog::ParseLocalityGroupOptions(
-    ddl::SetOption option) {
-  if (option.has_bool_value()) {
-    return String(option.bool_value() ? kTrue : kFalse);
-  } else if (!option.string_list_value().empty()) {
-    return String(absl::StrCat(
-        "[", absl::StrJoin(option.string_list_value(), ", "), "]"));
-  }
-  return String("");
-}
-
 void InformationSchemaCatalog::FillLocalityGroupOptionsTable() {
   std::vector<std::vector<googlesql::Value>> rows;
+  auto append_rows = [&rows](absl::string_view locality_group_name,
+                             absl::string_view storage_value,
+                             const googlesql::Value& spill_timespan_value) {
+    rows.push_back({
+        String(locality_group_name),
+        String(ddl::kLocalityGroupStorageOptionName),
+        String(storage_value),
+    });
+    rows.push_back({
+        String(locality_group_name),
+        String(ddl::kLocalityGroupSpillTimeSpanOptionName),
+        spill_timespan_value,
+    });
+  };
+
+  auto resolve_storage = [](const LocalityGroup& locality_group,
+                            absl::string_view fallback) {
+    absl::string_view storage_value = fallback;
+    for (const ddl::SetOption& option : locality_group.options()) {
+      if (option.option_name() !=
+          ddl::kInternalLocalityGroupStorageOptionName) {
+        continue;
+      }
+      if (option.has_null_value() || !option.has_bool_value()) {
+        storage_value = fallback;
+      } else {
+        storage_value = option.bool_value()
+                            ? ddl::kLocalityGroupStorageOptionSSDVal
+                            : ddl::kLocalityGroupStorageOptionHDDVal;
+      }
+    }
+    return storage_value;
+  };
+
+  // Public Cloud Spanner instance configs default storage to 'ssd' instead of
+  // leaving it unset; user locality groups without an explicit storage option
+  // inherit from the `default` locality group when it overrides storage. Emit
+  // the implicit `default` group when it has not been altered, and report an
+  // explicit NULL row when `ssd_to_hdd_spill_timespan` is unset.
+  // Match `default` case-sensitively so a quoted user group (e.g. "Default")
+  // cannot shadow the implicit default locality group.
+  const LocalityGroup* default_group = nullptr;
   for (const LocalityGroup* locality_group :
        default_schema_->locality_groups()) {
-    for (const auto& option : locality_group->options()) {
-      rows.push_back({
-          // The name of the locality group.
-          String(locality_group->Name()),
-          // A SQL identifier that uniquely identifies the option. This is the
-          // key of the OPTIONS clause in SDL.
-          String(option.option_name()),
-          // A data type name that is the type of this option value.
-          String(option.has_bool_value() ? kBool : kStringList),
-          // A SQL literal describing the value of this option. The value of
-          // this column should be re-parseable as part of a query.
-          ParseLocalityGroupOptions(option),
-      });
+    if (locality_group->Name() == ddl::kDefaultLocalityGroupName) {
+      default_group = locality_group;
+      break;
     }
+  }
+  const absl::string_view default_storage =
+      default_group == nullptr
+          ? ddl::kLocalityGroupStorageOptionSSDVal
+          : resolve_storage(*default_group,
+                            ddl::kLocalityGroupStorageOptionSSDVal);
+  if (default_group == nullptr) {
+    append_rows(ddl::kDefaultLocalityGroupName, default_storage, NullString());
+  }
+  for (const LocalityGroup* locality_group :
+       default_schema_->locality_groups()) {
+    if (IsSystemLocalityGroup(locality_group->Name())) {
+      continue;
+    }
+    const absl::string_view storage_value =
+        resolve_storage(*locality_group, default_storage);
+    googlesql::Value spill_timespan_value = NullString();
+    for (const ddl::SetOption& option : locality_group->options()) {
+      if (option.option_name() !=
+          ddl::kInternalLocalityGroupSpillTimeSpanOptionName) {
+        continue;
+      }
+      if (option.has_null_value() || option.string_list_value().empty()) {
+        spill_timespan_value = NullString();
+        continue;
+      }
+      absl::string_view raw_time_span = option.string_list_value(0);
+      if (absl::ConsumePrefix(&raw_time_span, "disk:")) {
+        spill_timespan_value = String(raw_time_span);
+      } else {
+        spill_timespan_value = NullString();
+      }
+    }
+    append_rows(locality_group->Name(), storage_value, spill_timespan_value);
   }
   tables_by_name_.at(GetNameForDialect(kLocalityGroupOptions))
       ->SetContents(rows);
