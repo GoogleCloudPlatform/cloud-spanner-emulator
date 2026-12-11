@@ -1354,6 +1354,124 @@ TEST_P(QueryTest, IsDistinctFromTableQueries) {
                     "NOT DISTINCT FROM NULL ORDER BY int_val"),
               IsOkAndHoldsRows({{0}}));
 }
+
+TEST_P(QueryTest, PrimaryKeyFilters) {
+  PopulateDatabase();
+
+  // Equality on the whole key.
+  EXPECT_THAT(Query("SELECT name FROM users WHERE user_id = 2"),
+              IsOkAndHoldsRows({{"Suzanne Collins"}}));
+  EXPECT_THAT(Query("SELECT name FROM users WHERE user_id = 4"),
+              IsOkAndHoldsRows({}));
+  EXPECT_THAT(Query("SELECT starred FROM threads "
+                    "WHERE user_id = 2 AND thread_id = 2"),
+              IsOkAndHoldsRows({{true}}));
+
+  // Equality on a prefix of the key.
+  EXPECT_THAT(Query("SELECT thread_id FROM threads WHERE user_id = 1 "
+                    "ORDER BY thread_id"),
+              IsOkAndHoldsRows({{1}, {2}, {3}, {4}}));
+
+  // A list on each key column.
+  EXPECT_THAT(Query("SELECT user_id, thread_id FROM threads "
+                    "WHERE user_id IN (1, 3) AND thread_id IN (1, 4) "
+                    "ORDER BY user_id, thread_id"),
+              IsOkAndHoldsRows({{1, 1}, {1, 4}, {3, 1}}));
+
+  // A key column other than the leading one.
+  EXPECT_THAT(Query("SELECT user_id FROM threads WHERE thread_id = 2 "
+                    "ORDER BY user_id"),
+              IsOkAndHoldsRows({{1}, {2}}));
+
+  // A key column together with a column outside of the key.
+  EXPECT_THAT(Query("SELECT thread_id FROM threads "
+                    "WHERE user_id = 1 AND starred = false"),
+              IsOkAndHoldsRows({{4}}));
+}
+
+TEST_P(QueryTest, PrimaryKeyFiltersFromArrays) {
+  // IN UNNEST is GoogleSQL syntax.
+  if (GetParam() == database_api::DatabaseDialect::POSTGRESQL) {
+    GTEST_SKIP();
+  }
+  PopulateDatabase();
+
+  const std::string query =
+      "SELECT user_id, thread_id FROM threads "
+      "WHERE user_id IN UNNEST(@users) AND thread_id IN UNNEST(@threads) "
+      "ORDER BY user_id, thread_id";
+  EXPECT_THAT(QueryWithParams(
+                  query, {{"users", Value(std::vector<std::int64_t>{1, 3})},
+                          {"threads", Value(std::vector<std::int64_t>{1, 4})}}),
+              IsOkAndHoldsRows({{1, 1}, {1, 4}, {3, 1}}));
+  EXPECT_THAT(QueryWithParams(
+                  query, {{"users", Value(std::vector<std::int64_t>{})},
+                          {"threads", Value(std::vector<std::int64_t>{1, 4})}}),
+              IsOkAndHoldsRows({}));
+  EXPECT_THAT(
+      QueryWithParams(query, {{"users", Value(std::vector<std::int64_t>{1, 3})},
+                              {"threads", Value(std::vector<std::int64_t>{})}}),
+      IsOkAndHoldsRows({}));
+  EXPECT_THAT(Query("SELECT name FROM users WHERE user_id IN UNNEST([])"),
+              IsOkAndHoldsRows({}));
+}
+
+TEST_P(QueryTest, PrimaryKeyFiltersOnDescendingKeyColumns) {
+  // The table is created with GoogleSQL DDL.
+  if (GetParam() == database_api::DatabaseDialect::POSTGRESQL) {
+    GTEST_SKIP();
+  }
+  GOOGLESQL_ASSERT_OK(UpdateSchema({R"(
+      CREATE TABLE tenant_rows (
+        tenant STRING(MAX) NOT NULL,
+        id     INT64 NOT NULL,
+        note   STRING(MAX),
+      ) PRIMARY KEY (tenant DESC, id DESC))"}));
+  GOOGLESQL_ASSERT_OK(MultiInsert("tenant_rows", {"tenant", "id", "note"},
+                        {{"acme", 1, "a1"},
+                         {"acme", 2, "a2"},
+                         {"acme", 3, "a3"},
+                         {"zenith", 1, "z1"},
+                         {"zenith", 2, "z2"}}));
+
+  EXPECT_THAT(Query("SELECT note FROM tenant_rows "
+                    "WHERE tenant = 'acme' AND id = 2"),
+              IsOkAndHoldsRows({{"a2"}}));
+  EXPECT_THAT(Query("SELECT note FROM tenant_rows WHERE tenant = 'acme' "
+                    "ORDER BY note"),
+              IsOkAndHoldsRows({{"a1"}, {"a2"}, {"a3"}}));
+  EXPECT_THAT(Query("SELECT note FROM tenant_rows "
+                    "WHERE tenant IN ('acme', 'zenith') "
+                    "AND id IN UNNEST([1, 3]) ORDER BY note"),
+              IsOkAndHoldsRows({{"a1"}, {"a3"}, {"z1"}}));
+}
+
+TEST_P(QueryTest, PrimaryKeyFiltersSeeWritesOfTheirTransaction) {
+  PopulateDatabase();
+
+  auto txn = Transaction(Transaction::ReadWriteOptions());
+  GOOGLESQL_ASSERT_OK(ExecuteDmlTransaction(
+      txn, SqlStatement("INSERT INTO threads(user_id, thread_id, starred) "
+                        "VALUES (3, 2, true)")));
+  GOOGLESQL_ASSERT_OK(ExecuteDmlTransaction(
+      txn, SqlStatement("DELETE FROM threads "
+                        "WHERE user_id = 1 AND thread_id = 1")));
+  GOOGLESQL_ASSERT_OK(ExecuteDmlTransaction(
+      txn, SqlStatement("UPDATE threads SET starred = true "
+                        "WHERE user_id = 2 AND thread_id = 1")));
+
+  EXPECT_THAT(
+      QueryTransaction(txn,
+                       "SELECT user_id, thread_id, starred FROM threads "
+                       "WHERE user_id IN (1, 2, 3) AND thread_id IN (1, 2) "
+                       "ORDER BY user_id, thread_id"),
+      IsOkAndHoldsRows({{1, 2, true},
+                        {2, 1, true},
+                        {2, 2, true},
+                        {3, 1, false},
+                        {3, 2, true}}));
+  GOOGLESQL_EXPECT_OK(Rollback(txn));
+}
 }  // namespace
 
 }  // namespace test

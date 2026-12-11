@@ -45,6 +45,9 @@
 #include "mb/pg_wchar.h"
 
 #include "miscadmin.h"			/* needed by rstacktoodeep */
+// SPANGRES BEGIN
+#include "third_party/spanner_pg/src/spangres/memory.h"
+// SPANGRES END
 
 
 /* overrides for regguts.h definitions, if any */
@@ -60,7 +63,16 @@
 #define REALLOC(p,n)	repalloc_extended(VS(p),(n), MCXT_ALLOC_NO_OOM)
 #define MALLOC_ARRAY(type, n) palloc_array_extended(type, n, MCXT_ALLOC_NO_OOM)
 #define REALLOC_ARRAY(p, type, n) repalloc_array_extended(p, type, n, MCXT_ALLOC_NO_OOM)
-#define INTERRUPT(re)	CHECK_FOR_INTERRUPTS()
+// Overrides CHECK_FOR_INTERRUPTS() because Spangres does not install PostgreSQL
+// signal handlers, so process-global InterruptPending is never set.
+#define INTERRUPT(re)                                              \
+  do {                                                             \
+    if (spangres_is_cancelled()) {                                 \
+      ereport(ERROR,                                               \
+              (errcode(ERRCODE_QUERY_CANCELED),                    \
+               errmsg("canceling statement due to user request"))); \
+    }                                                              \
+  } while (0)
 // SPANGRES END
 #define assert(x)		Assert(x)
 

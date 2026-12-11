@@ -90,9 +90,9 @@ cc_library(
         "//third_party/spanner_pg/codegen:default_values_reader",
         "//third_party/spanner_pg/interface:bootstrap_catalog_data_cc_proto",
         "//third_party/spanner_pg/postgres_includes",
+        "@com_google_absl//absl/base:no_destructor",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/container:flat_hash_set",
-        "@com_google_googlesql//googlesql/base:no_destructor",
     ],
 )
 

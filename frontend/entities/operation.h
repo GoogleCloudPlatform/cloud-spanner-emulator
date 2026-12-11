@@ -20,9 +20,9 @@
 #include <string>
 
 #include "google/longrunning/operations.pb.h"
-#include "google/protobuf/message.h"
 #include "absl/status/status.h"
 #include "absl/synchronization/mutex.h"
+#include "google/protobuf/message.h"
 #include "absl/status/status.h"
 
 namespace google {

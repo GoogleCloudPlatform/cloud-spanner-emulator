@@ -42,7 +42,7 @@
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/uuid_value.h"
-#include "googlesql/base/no_destructor.h"
+#include "absl/base/no_destructor.h"
 #include "absl/hash/hash.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
@@ -898,80 +898,80 @@ namespace types {
 
 // Supported Scalar Types.
 const PostgresTypeMapping* PgBoolMapping() {
-  static const googlesql_base::NoDestructor<PostgresBoolMapping> s_pg_bool_mapping(
+  static const absl::NoDestructor<PostgresBoolMapping> s_pg_bool_mapping(
       GetTypeFactory());
   return s_pg_bool_mapping.get();
 }
 
 const PostgresTypeMapping* PgInt8Mapping() {
-  static const googlesql_base::NoDestructor<PostgresInt8Mapping> s_pg_int8_mapping(
+  static const absl::NoDestructor<PostgresInt8Mapping> s_pg_int8_mapping(
       GetTypeFactory());
   return s_pg_int8_mapping.get();
 }
 
 const PostgresTypeMapping* PgFloat8Mapping() {
-  static const googlesql_base::NoDestructor<PostgresFloat8Mapping> s_pg_float8_mapping(
+  static const absl::NoDestructor<PostgresFloat8Mapping> s_pg_float8_mapping(
       GetTypeFactory());
   return s_pg_float8_mapping.get();
 }
 
 const PostgresTypeMapping* PgFloat4Mapping() {
-  static const googlesql_base::NoDestructor<PostgresFloat4Mapping> s_pg_float4_mapping(
+  static const absl::NoDestructor<PostgresFloat4Mapping> s_pg_float4_mapping(
       GetTypeFactory());
   return s_pg_float4_mapping.get();
 }
 
 const PostgresTypeMapping* PgVarcharMapping() {
-  static const googlesql_base::NoDestructor<PostgresVarcharMapping> s_pg_varchar_mapping(
+  static const absl::NoDestructor<PostgresVarcharMapping> s_pg_varchar_mapping(
       GetTypeFactory());
   return s_pg_varchar_mapping.get();
 }
 
 const PostgresTypeMapping* PgTextMapping() {
-  static const googlesql_base::NoDestructor<PostgresTextMapping> s_pg_text_mapping(
+  static const absl::NoDestructor<PostgresTextMapping> s_pg_text_mapping(
       GetTypeFactory());
   return s_pg_text_mapping.get();
 }
 
 const PostgresTypeMapping* PgByteaMapping() {
-  static const googlesql_base::NoDestructor<PostgresBytesaMapping> s_pg_bytea_mapping(
+  static const absl::NoDestructor<PostgresBytesaMapping> s_pg_bytea_mapping(
       GetTypeFactory());
   return s_pg_bytea_mapping.get();
 }
 
 const PostgresTypeMapping* PgTimestamptzMapping() {
-  static const googlesql_base::NoDestructor<PostgresTimestamptzMapping>
+  static const absl::NoDestructor<PostgresTimestamptzMapping>
       s_pg_timestamptz_mapping(GetTypeFactory());
   return s_pg_timestamptz_mapping.get();
 }
 
 const PostgresTypeMapping* PgDateMapping() {
-  static const googlesql_base::NoDestructor<PostgresDateMapping> s_pg_date_mapping(
+  static const absl::NoDestructor<PostgresDateMapping> s_pg_date_mapping(
       GetTypeFactory());
   return s_pg_date_mapping.get();
 }
 
 const PostgresTypeMapping* PgIntervalMapping() {
-  static const googlesql_base::NoDestructor<PostgresIntervalMapping>
+  static const absl::NoDestructor<PostgresIntervalMapping>
       s_pg_interval_mapping(GetTypeFactory());
   return s_pg_interval_mapping.get();
 }
 
 const PostgresTypeMapping* PgTokenlistMapping() {
-  static const googlesql_base::NoDestructor<PostgresTokenlistMapping>
+  static const absl::NoDestructor<PostgresTokenlistMapping>
       s_pg_tokenlist_mapping(GetTypeFactory());
   return s_pg_tokenlist_mapping.get();
 }
 
 const PostgresTypeMapping* PgUuidMapping() {
-  static const googlesql_base::NoDestructor<PostgresUuidMapping> s_pg_uuid_mapping(
+  static const absl::NoDestructor<PostgresUuidMapping> s_pg_uuid_mapping(
       GetTypeFactory());
   return s_pg_uuid_mapping.get();
 }
 
 // Supported Array Types.
 const PostgresTypeMapping* PgBoolArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_bool_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/BOOLARRAYOID,
           /*element_type=*/types::PgBoolMapping(),
@@ -981,7 +981,7 @@ const PostgresTypeMapping* PgBoolArrayMapping() {
 }
 
 const PostgresTypeMapping* PgInt8ArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_int8_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/INT8ARRAYOID,
           /*element_type=*/types::PgInt8Mapping(),
@@ -991,7 +991,7 @@ const PostgresTypeMapping* PgInt8ArrayMapping() {
 }
 
 const PostgresTypeMapping* PgFloat8ArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_float8_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/FLOAT8ARRAYOID,
           /*element_type=*/types::PgFloat8Mapping(),
@@ -1001,7 +1001,7 @@ const PostgresTypeMapping* PgFloat8ArrayMapping() {
 }
 
 const PostgresTypeMapping* PgFloat4ArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_float4_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/FLOAT4ARRAYOID,
           /*element_type=*/types::PgFloat4Mapping(),
@@ -1011,7 +1011,7 @@ const PostgresTypeMapping* PgFloat4ArrayMapping() {
 }
 
 const PostgresTypeMapping* PgVarcharArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_varchar_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/VARCHARARRAYOID,
           /*element_typmapping*/ types::PgTextMapping(),
@@ -1021,7 +1021,7 @@ const PostgresTypeMapping* PgVarcharArrayMapping() {
 }
 
 const PostgresTypeMapping* PgTextArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_text_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/TEXTARRAYOID,
           /*element_type=*/types::PgTextMapping(),
@@ -1031,7 +1031,7 @@ const PostgresTypeMapping* PgTextArrayMapping() {
 }
 
 const PostgresTypeMapping* PgByteaArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_bytea_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/BYTEAARRAYOID,
           /*element_type=*/types::PgByteaMapping(),
@@ -1042,7 +1042,7 @@ const PostgresTypeMapping* PgByteaArrayMapping() {
 
 // Represents PostgreSQL Timestamptz type, aka TIMESTAMP WITH TIME ZONE.
 const PostgresTypeMapping* PgTimestamptzArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_timestamptz_array_mapping(
           /*type_factory=*/GetTypeFactory(),
           /*array_type_oid=*/TIMESTAMPTZARRAYOID,
@@ -1053,7 +1053,7 @@ const PostgresTypeMapping* PgTimestamptzArrayMapping() {
 }
 
 const PostgresTypeMapping* PgDateArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_date_array_mapping(
           /*type_factory=*/GetTypeFactory(), /*array_type_oid=*/DATEARRAYOID,
           /*element_type=*/types::PgDateMapping(),
@@ -1063,7 +1063,7 @@ const PostgresTypeMapping* PgDateArrayMapping() {
 }
 
 const PostgresTypeMapping* PgIntervalArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_interval_array_mapping(
           /*type_factory=*/GetTypeFactory(),
           /*array_type_oid=*/INTERVALARRAYOID,
@@ -1074,7 +1074,7 @@ const PostgresTypeMapping* PgIntervalArrayMapping() {
 }
 
 const PostgresTypeMapping* PgTokenlistArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_tokenlist_array_mapping(
           /*type_factory=*/GetTypeFactory(),
           /*array_type_oid=*/50002,
@@ -1085,7 +1085,7 @@ const PostgresTypeMapping* PgTokenlistArrayMapping() {
 }
 
 const PostgresTypeMapping* PgUuidArrayMapping() {
-  static const googlesql_base::NoDestructor<PostgresExtendedArrayMapping>
+  static const absl::NoDestructor<PostgresExtendedArrayMapping>
       s_pg_tokenlist_array_mapping(
           /*type_factory=*/GetTypeFactory(),
           /*array_type_oid=*/UUIDARRAYOID,

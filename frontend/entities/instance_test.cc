@@ -21,10 +21,11 @@
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
 #include "tests/common/proto_matchers.h"
+#include "absl/time/clock_interface.h"
+#include "absl/time/simulated_clock.h"
 #include "absl/time/time.h"
 #include "frontend/converters/time.h"
 #include "tests/common/proto_matchers.h"
-#include "googlesql/base/clock.h"
 
 namespace google {
 namespace spanner {
@@ -37,8 +38,8 @@ using ::google::spanner::emulator::test::EqualsProto;
 using ::google::spanner::emulator::test::proto::Partially;
 
 TEST(InstanceTest, Basic) {
-  googlesql_base::SimulatedClock clock;
-  auto current_time = googlesql_base::Clock::RealClock()->TimeNow();
+  absl::SimulatedClock clock;
+  auto current_time = absl::Clock::GetRealClock().TimeNow();
   clock.SetTime(current_time);
   Labels labels;
   labels["a"] = "b";

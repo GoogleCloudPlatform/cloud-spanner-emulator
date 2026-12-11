@@ -3237,6 +3237,55 @@ TEST_F(SchemaTest, NullFilteredIndexPrintDDL) {
   EXPECT_THAT(ddl, testing::Not(testing::HasSubstr("WHERE")));
 }
 
+TEST_F(SchemaTest, PrintDDLStatementsTestDatabaseOptionsMultipleInSingleAlter) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const backend::Schema> schema,
+      test::CreateSchemaFromDDL(
+          {
+              "ALTER DATABASE db SET OPTIONS (score_version = 1, "
+              "default_leader = 'us-east1')",
+          },
+          type_factory_.get()));
+  EXPECT_THAT(
+      PrintDDLStatements(schema.get()),
+      IsOkAndHolds(ElementsAre(
+          "ALTER DATABASE db SET OPTIONS (score_version = 1)",
+          "ALTER DATABASE db SET OPTIONS (default_leader = 'us-east1')")));
+}
+
+TEST_F(SchemaTest, PrintDDLStatementsTestDatabaseOptionsReset) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const backend::Schema> schema,
+      test::CreateSchemaFromDDL(
+          {
+              "ALTER DATABASE db SET OPTIONS (score_version = 1)",
+              "ALTER DATABASE db SET OPTIONS (default_leader = 'us-east1')",
+              "ALTER DATABASE db SET OPTIONS (score_version = NULL)",
+          },
+          type_factory_.get()));
+  EXPECT_THAT(
+      PrintDDLStatements(schema.get()),
+      IsOkAndHolds(ElementsAre(
+          "ALTER DATABASE db SET OPTIONS (default_leader = 'us-east1')")));
+}
+
+TEST_F(SchemaTest, PrintDDLStatementsTestDatabaseOptionsUpdateInPlace) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::unique_ptr<const backend::Schema> schema,
+      test::CreateSchemaFromDDL(
+          {
+              "ALTER DATABASE db SET OPTIONS (score_version = 1)",
+              "ALTER DATABASE db SET OPTIONS (default_leader = 'us-east1')",
+              "ALTER DATABASE db SET OPTIONS (score_version = 2)",
+          },
+          type_factory_.get()));
+  EXPECT_THAT(
+      PrintDDLStatements(schema.get()),
+      IsOkAndHolds(ElementsAre(
+          "ALTER DATABASE db SET OPTIONS (score_version = 2)",
+          "ALTER DATABASE db SET OPTIONS (default_leader = 'us-east1')")));
+}
+
 }  // namespace
 }  // namespace backend
 }  // namespace emulator

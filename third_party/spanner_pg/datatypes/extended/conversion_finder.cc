@@ -38,7 +38,7 @@
 #include "googlesql/public/function.h"
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/types/type_factory.h"
-#include "googlesql/base/no_destructor.h"
+#include "absl/base/no_destructor.h"
 #include "absl/container/flat_hash_set.h"
 #include "third_party/spanner_pg/datatypes/extended/conversion_functions.h"
 #include "third_party/spanner_pg/datatypes/extended/pg_jsonb_conversion_functions.h"
@@ -113,7 +113,7 @@ static const ConversionMap& GetConversionMap() {
   static const googlesql::Type* gsql_pg_oid =
       spangres::datatypes::GetPgOidType();
 
-  static const googlesql_base::NoDestructor<ConversionMap> kConversionMap(
+  static const absl::NoDestructor<ConversionMap> kConversionMap(
       {// PG.NUMERIC -> PG.NUMERIC conversion (fixed-precision cast)
        {{gsql_pg_numeric, gsql_pg_numeric},
         {CastFunctionProperty(CastFunctionType::EXPLICIT, /*coercion_cost=*/0),

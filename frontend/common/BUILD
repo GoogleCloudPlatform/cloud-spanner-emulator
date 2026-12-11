@@ -83,7 +83,7 @@ cc_library(
         "//common:errors",
         "//common:limits",
         "@com_google_absl//absl/status",
-        "@com_google_protobuf//:protobuf_headers",
+        "@com_google_protobuf//:protobuf_lite",
         "@com_googlesource_code_re2//:re2",
     ],
 )

@@ -114,6 +114,7 @@ cc_library(
         "@com_google_googlesql//googlesql/public:type",
         "@com_google_googlesql//googlesql/public:type_cc_proto",
         "@com_google_googlesql//googlesql/public:value",
+        "@com_google_protobuf//:protobuf_lite",
         "@com_googlesource_code_re2//:re2",
     ],
 )
@@ -194,6 +195,7 @@ cc_test(
         "@com_google_googlesql//googlesql/public:function",
         "@com_google_googlesql//googlesql/public:type",
         "@com_google_googletest//:gtest_main",
+        "@com_google_protobuf//:protobuf_lite",
     ],
 )
 
@@ -249,7 +251,6 @@ cc_library(
         "@com_google_googlesql//googlesql/base:status",
         "@com_google_googlesql//googlesql/public:type",
         "@com_google_protobuf//:protobuf",
-        "@com_google_protobuf//:protobuf_headers",
     ],
 )
 

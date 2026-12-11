@@ -44,7 +44,7 @@
 #include "googlesql/public/options.pb.h"
 #include "googlesql/public/type.h"
 #include "googlesql/public/value.h"
-#include "googlesql/base/no_destructor.h"
+#include "absl/base/no_destructor.h"
 #include "absl/log/check.h"
 #include "absl/status/statusor.h"
 #include "absl/time/time.h"
@@ -871,7 +871,7 @@ std::unique_ptr<googlesql::EnumerableCatalog> GetEmulatorCatalog() {
   static std::unique_ptr<const OwningSchema> schema =
       CreateSchema(*GetTypeFactory());
   static auto function_catalog =
-      googlesql_base::NoDestructor<std::unique_ptr<FunctionCatalog>>(
+      absl::NoDestructor<std::unique_ptr<FunctionCatalog>>(
           std::make_unique<FunctionCatalog>(
               GetTypeFactory(),
               /*catalog_name=*/kCloudSpannerEmulatorFunctionCatalogName,

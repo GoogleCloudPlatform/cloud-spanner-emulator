@@ -30,6 +30,7 @@
 #include "backend/schema/catalog/column.h"
 #include "backend/schema/catalog/locality_group.h"
 #include "backend/schema/catalog/table.h"
+#include "backend/schema/ddl/operations.pb.h"
 #include "backend/schema/graph/schema_node.h"
 
 namespace google {
@@ -83,6 +84,13 @@ class Index : public SchemaNode {
   // statement.
   absl::Span<const KeyColumn* const> key_columns() const {
     return key_columns_;
+  }
+
+  // Returns the declared key parts for an expression index in the order they
+  // appear in the CREATE INDEX statement, including both expression keys and
+  // regular column keys. Empty for non-expression indexes.
+  absl::Span<const ddl::KeyPartClause> expression_index_key_parts() const {
+    return expression_index_key_parts_;
   }
 
   // Returns the list of all the storing columns.
@@ -245,6 +253,11 @@ class Index : public SchemaNode {
 
   // Applies only to search index. The options for the search index.
   ddl::SearchIndexOptionsProto search_index_options_;
+
+  // Applies only to expression indexes. The declared key parts in the order
+  // they appear in the CREATE INDEX statement, including both expression keys
+  // and regular column keys.
+  std::vector<ddl::KeyPartClause> expression_index_key_parts_;
 
   // The locality group this index belongs to.
   const LocalityGroup* locality_group_ = nullptr;

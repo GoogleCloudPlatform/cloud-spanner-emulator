@@ -3440,6 +3440,135 @@ TEST_P(SchemaUpdaterTest, GeneratedColumnNonDeterministicFunction) {
                 .message())));
   }
 }
+
+TEST_P(SchemaUpdaterTest, PrintDDLStatements_ExpressionIndexGoogleSql) {
+  if (GetParam() == POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<const Schema> schema,
+                       CreateSchema({
+                           R"sql(
+            CREATE TABLE T (
+              ID STRING(MAX) NOT NULL,
+              Note STRING(MAX) NOT NULL,
+              CreatedAt TIMESTAMP NOT NULL,
+            ) PRIMARY KEY(ID)
+          )sql",
+                           R"sql(
+            CREATE INDEX TByNoteNotEmpty ON T((Note != ""), CreatedAt DESC)
+          )sql",
+                       }));
+
+  const std::vector<std::string> expected_ddl = {
+      R"sql(CREATE TABLE T (
+  ID STRING(MAX) NOT NULL,
+  Note STRING(MAX) NOT NULL,
+  CreatedAt TIMESTAMP NOT NULL,
+) PRIMARY KEY(ID))sql",
+      R"sql(CREATE INDEX TByNoteNotEmpty ON T((Note != ""), CreatedAt DESC))sql",
+  };
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::vector<std::string> ddl_statements,
+                       PrintDDLStatements(schema.get()));
+  EXPECT_THAT(ddl_statements, testing::ElementsAreArray(expected_ddl));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<const Schema> round_tripped,
+                       CreateSchema(ddl_statements));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::vector<std::string> round_tripped_ddl,
+                       PrintDDLStatements(round_tripped.get()));
+  EXPECT_THAT(round_tripped_ddl, testing::ElementsAreArray(expected_ddl));
+}
+
+TEST_P(SchemaUpdaterTest, PrintDDLStatements_ExpressionIndexMultipleKeys) {
+  if (GetParam() == POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(std::unique_ptr<const Schema> schema, CreateSchema({
+                                                                 R"sql(
+            CREATE TABLE Users (
+              UserId INT64 NOT NULL,
+              FirstName STRING(MAX),
+              LastName STRING(MAX),
+              `Order` INT64,
+            ) PRIMARY KEY(UserId)
+          )sql",
+                                                                 R"sql(
+            CREATE INDEX ByExprOnly ON Users((UserId + 1))
+          )sql",
+                                                                 R"sql(
+            CREATE INDEX ByMixed ON Users(
+              (UserId + 1), FirstName DESC, UPPER(LastName), `Order` DESC
+            )
+          )sql",
+                                                             }));
+
+  // Apply a subsequent DDL edit to verify cloned expression indexes retain
+  // their declared key parts.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      schema,
+      UpdateSchema(schema.get(),
+                   {R"sql(ALTER TABLE Users ADD COLUMN Age INT64)sql"}));
+
+  const std::vector<std::string> expected_ddl = {
+      R"sql(CREATE TABLE Users (
+  UserId INT64 NOT NULL,
+  FirstName STRING(MAX),
+  LastName STRING(MAX),
+  `Order` INT64,
+  Age INT64,
+) PRIMARY KEY(UserId))sql",
+      R"sql(CREATE INDEX ByExprOnly ON Users((UserId + 1)))sql",
+      R"sql(CREATE INDEX ByMixed ON Users((UserId + 1), FirstName DESC, UPPER(LastName), `Order` DESC))sql",
+  };
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::vector<std::string> ddl_statements,
+                       PrintDDLStatements(schema.get()));
+  EXPECT_THAT(ddl_statements, testing::ElementsAreArray(expected_ddl));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<const Schema> round_tripped,
+                       CreateSchema(ddl_statements));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::vector<std::string> round_tripped_ddl,
+                       PrintDDLStatements(round_tripped.get()));
+  EXPECT_THAT(round_tripped_ddl, testing::ElementsAreArray(expected_ddl));
+}
+
+TEST_P(SchemaUpdaterTest, PrintDDLStatements_ExpressionIndexPostgreSql) {
+  if (GetParam() != POSTGRESQL) GTEST_SKIP();
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<const Schema> schema,
+                       CreateSchema(
+                           {
+                               R"sql(
+                CREATE TABLE t (
+                  id bigint PRIMARY KEY,
+                  note varchar NOT NULL,
+                  created_at timestamptz NOT NULL
+                )
+              )sql",
+                               R"sql(
+                CREATE INDEX t_by_note ON t (
+                  (note != ''), created_at DESC, (lower(note)) DESC
+                )
+              )sql",
+                           },
+                           /*proto_descriptor_bytes=*/"",
+                           /*dialect=*/POSTGRESQL,
+                           /*use_gsql_to_pg_translation=*/false));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::vector<std::string> ddl_statements,
+                       PrintDDLStatements(schema.get()));
+  const std::string joined_ddl = absl::StrJoin(ddl_statements, "\n");
+  EXPECT_THAT(joined_ddl,
+              testing::Not(testing::HasSubstr("_ExpressionIndex_")));
+  EXPECT_THAT(joined_ddl,
+              testing::HasSubstr(
+                  "CREATE INDEX t_by_note ON t ((note != ''), created_at DESC, "
+                  "(lower(note)) DESC)"));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::unique_ptr<const Schema> round_tripped,
+                       CreateSchema(ddl_statements,
+                                    /*proto_descriptor_bytes=*/"",
+                                    /*dialect=*/POSTGRESQL,
+                                    /*use_gsql_to_pg_translation=*/false));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(const std::vector<std::string> round_tripped_ddl,
+                       PrintDDLStatements(round_tripped.get()));
+  EXPECT_THAT(round_tripped_ddl, testing::ElementsAreArray(ddl_statements));
+}
 }  // namespace
 
 }  // namespace test

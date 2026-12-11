@@ -51,5 +51,6 @@ cc_library(
         "@com_google_googlesql//googlesql/public:options_cc_proto",
         "@com_google_googlesql//googlesql/public:strings",
         "@com_google_googlesql//googlesql/public:type",
+        "@com_google_protobuf//:protobuf_lite",
     ],
 )

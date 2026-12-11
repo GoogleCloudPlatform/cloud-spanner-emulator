@@ -11,8 +11,6 @@ build --action_env=CXX
 build --action_env=CGO_CPPFLAGS="-std=c++20"
 
 # Python configuration for modern Bazel toolchains
-build --python_version=PY3
-build --incompatible_use_python_toolchains=false
 build --action_env=PYTHON_BIN=/usr/bin/python3
 
 # Prevent ld.gold AArch64 internal crash on Cortex-A53 erratum 843419 (PR gold/21868)

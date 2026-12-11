@@ -55,3 +55,16 @@ extern "C" void* reserved_realloc(void* block, size_t old_size,
   }
 }
 
+// Periodically polls the thread-local reservation manager for cancellation so
+// hot regex loops stay cheap while remaining responsive to query cancellation.
+extern "C" bool spangres_is_cancelled(void) {
+  using postgres_translator::thread_memory_reservation;
+
+  constexpr uint32_t kCancellationPollInterval = 256;
+  thread_local uint32_t check_counter = 0;
+  if ((++check_counter % kCancellationPollInterval) != 0) {
+    return false;
+  }
+  return thread_memory_reservation != nullptr &&
+         thread_memory_reservation->IsCancelled();
+}

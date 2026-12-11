@@ -35,7 +35,7 @@
 #include <string>
 #include <vector>
 
-#include "googlesql/base/no_destructor.h"
+#include "absl/base/no_destructor.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/flags/commandlineflag.h"
 #include "absl/flags/reflection.h"
@@ -49,7 +49,7 @@ namespace postgres_translator {
 
 namespace {
 
-static googlesql_base::NoDestructor<absl::flat_hash_set<std::string>>
+static absl::NoDestructor<absl::flat_hash_set<std::string>>
     kCatalogManualRegistration(absl::flat_hash_set<std::string>{
         "pg.array_all_equal",
         "pg.array_all_greater",

@@ -134,6 +134,7 @@ cc_library(
         "@com_google_googlesql//googlesql/public:type",
         "@com_google_googlesql//googlesql/resolved_ast",
         "@com_google_googlesql//googlesql/resolved_ast:resolved_node_kind_cc_proto",
+        "@com_google_protobuf//:protobuf_lite",
     ],
 )
 
@@ -211,6 +212,7 @@ cc_library(
         "@com_google_googlesql//googlesql/public/functions:uuid",
         "@com_google_googlesql//googlesql/resolved_ast",
         "@com_google_googlesql//googlesql/resolved_ast:resolved_node_kind_cc_proto",
+        "@com_google_protobuf//:protobuf_lite",
     ],
 )
 

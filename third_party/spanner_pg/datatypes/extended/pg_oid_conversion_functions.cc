@@ -33,13 +33,13 @@
 
 #include "googlesql/public/function.h"
 #include "googlesql/public/type.pb.h"
-#include "googlesql/base/no_destructor.h"
+#include "absl/base/no_destructor.h"
 #include "third_party/spanner_pg/catalog/emulator_functions.h"
 
 namespace postgres_translator::spangres::datatypes {
 
 const googlesql::Function* GetPgOidToInt64Conversion() {
-  static const googlesql_base::NoDestructor<googlesql::Function*> kPgOidToInt64Conv(
+  static const absl::NoDestructor<googlesql::Function*> kPgOidToInt64Conv(
       new googlesql::Function("pg_oid_to_int64_conv", "spanner",
                               googlesql::Function::SCALAR,
                               /*function_signatures=*/{},
@@ -49,7 +49,7 @@ const googlesql::Function* GetPgOidToInt64Conversion() {
 }
 
 const googlesql::Function* GetInt64ToPgOidConversion() {
-  static const googlesql_base::NoDestructor<googlesql::Function*> kInt64ToPgOidConv(
+  static const absl::NoDestructor<googlesql::Function*> kInt64ToPgOidConv(
       new googlesql::Function("int64_to_pg_oid_conv", "spanner",
                               googlesql::Function::SCALAR,
                               /*function_signatures=*/{},
@@ -59,7 +59,7 @@ const googlesql::Function* GetInt64ToPgOidConversion() {
 }
 
 const googlesql::Function* GetPgOidToStringConversion() {
-  static const googlesql_base::NoDestructor<googlesql::Function*> kPgOidToStringConv(
+  static const absl::NoDestructor<googlesql::Function*> kPgOidToStringConv(
       new googlesql::Function("pg_oid_to_string_conv", "spanner",
                               googlesql::Function::SCALAR,
                               /*function_signatures=*/{},
@@ -69,7 +69,7 @@ const googlesql::Function* GetPgOidToStringConversion() {
 }
 
 const googlesql::Function* GetStringToPgOidConversion() {
-  static const googlesql_base::NoDestructor<googlesql::Function*> kStringToPgOidConv(
+  static const absl::NoDestructor<googlesql::Function*> kStringToPgOidConv(
       new googlesql::Function("string_to_pg_oid_conv", "spanner",
                               googlesql::Function::SCALAR,
                               /*function_signatures=*/{},

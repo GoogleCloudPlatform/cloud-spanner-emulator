@@ -17,6 +17,7 @@
 #include "backend/query/queryable_table.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
@@ -31,6 +32,8 @@
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/types/type_factory.h"
 #include "googlesql/public/value.h"
+#include "absl/algorithm/container.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -40,9 +43,12 @@
 #include "absl/strings/strip.h"  //
 #include "absl/types/span.h"
 #include "backend/access/read.h"
+#include "backend/datamodel/key.h"
+#include "backend/datamodel/key_range.h"
 #include "backend/datamodel/key_set.h"
 #include "backend/query/queryable_column.h"
 #include "backend/schema/catalog/column.h"
+#include "common/config.h"
 #include "common/constants.h"
 #include "common/feature_flags.h"
 #include "googlesql/base/ret_check.h"
@@ -103,6 +109,143 @@ class RowCursorEvaluatorTableIterator
   // a reference so we need to buffer the values instead of simply delegate to
   // RowCursor::ColumnValue.
   std::vector<googlesql::Value> values_;
+};
+
+namespace {
+
+// The most keys a scan is narrowed to. A filter that would pass this is left
+// out, and the read stays as wide as the filters before it made it.
+constexpr size_t kMaxKeysFromFilters = 10000;
+
+// Whether type is one whose SQL equality is the equality of key values, so
+// that a filter value can stand in for a key column value.
+bool IsKeyFilterableType(const googlesql::Type* type) {
+  return type->IsInt64() || type->IsString() || type->IsBytes() ||
+         type->IsBool() || type->IsDate() || type->IsTimestamp();
+}
+
+}  // namespace
+
+// An EvaluatorTableIterator that reads when its first row is asked for, so
+// that the filters the evaluator offers before then can narrow the read from
+// the whole table to the keys that can match.
+//
+// Only equality and IN filters on the leading primary key columns are used.
+// The evaluator applies every filter again to the rows it is given, so a filter
+// left unused costs a wider read and never a wrong result.
+class KeyFilteredTableIterator : public googlesql::EvaluatorTableIterator {
+ public:
+  // leading_key_positions holds, for the primary key columns in key order up
+  // to the first one the scan does not read or whose type is not key
+  // filterable, the position of that column among the columns of 'read_arg'.
+  KeyFilteredTableIterator(RowReader* reader, ReadArg read_arg,
+                           std::vector<const googlesql::Type*> column_types,
+                           std::vector<int> leading_key_positions)
+      : reader_(reader),
+        read_arg_(std::move(read_arg)),
+        column_types_(std::move(column_types)),
+        leading_key_positions_(std::move(leading_key_positions)) {}
+
+  int NumColumns() const override {
+    return static_cast<int>(read_arg_.columns.size());
+  }
+
+  std::string GetColumnName(int i) const override {
+    return read_arg_.columns[i];
+  }
+
+  const googlesql::Type* GetColumnType(int i) const override {
+    return column_types_[i];
+  }
+
+  absl::Status SetColumnFilterMap(
+      absl::flat_hash_map<int, std::unique_ptr<googlesql::ColumnFilter>>
+          filter_map) override {
+    std::vector<Key> prefixes = {Key()};
+    int narrowed_columns = 0;
+    for (int position : leading_key_positions_) {
+      auto filter = filter_map.find(position);
+      if (filter == filter_map.end() ||
+          filter->second->kind() != googlesql::ColumnFilter::kInList) {
+        break;
+      }
+      const std::vector<googlesql::Value>& wanted = filter->second->in_list();
+      const googlesql::Type* column_type = column_types_[position];
+      // Only for values of the column's own type: else left to the evaluator.
+      if (!absl::c_all_of(wanted,
+                          [column_type](const googlesql::Value& value) {
+                            return value.type()->Equals(column_type);
+                          }) ||
+          wanted.size() > kMaxKeysFromFilters / prefixes.size()) {
+        break;
+      }
+      std::vector<Key> extended;
+      extended.reserve(prefixes.size() * wanted.size());
+      for (const Key& prefix : prefixes) {
+        for (const googlesql::Value& value : wanted) {
+          Key key = prefix;
+          key.AddColumn(value);
+          extended.push_back(std::move(key));
+        }
+      }
+      prefixes = std::move(extended);
+      ++narrowed_columns;
+      // An empty list is a filter no row passes: no later filter can narrow
+      // the read any further.
+      if (prefixes.empty()) {
+        break;
+      }
+    }
+    if (narrowed_columns == 0) {
+      return absl::OkStatus();
+    }
+    // No prefixes, left by an empty list, make an empty key set.
+    KeySet key_set;
+    for (const Key& prefix : prefixes) {
+      key_set.AddRange(KeyRange::Prefix(prefix));
+    }
+    read_arg_.key_set = std::move(key_set);
+    return absl::OkStatus();
+  }
+
+  bool NextRow() override {
+    if (rows_ == nullptr) {
+      std::unique_ptr<RowCursor> cursor;
+      read_status_ = reader_->Read(read_arg_, &cursor);
+      if (!read_status_.ok()) {
+        return false;
+      }
+      rows_ =
+          std::make_unique<RowCursorEvaluatorTableIterator>(std::move(cursor));
+    }
+    return rows_->NextRow();
+  }
+
+  const googlesql::Value& GetValue(int i) const override {
+    return rows_->GetValue(i);
+  }
+
+  absl::Status Status() const override {
+    return rows_ == nullptr ? read_status_ : rows_->Status();
+  }
+
+  // Cancel is best-effort and not required.
+  absl::Status Cancel() override { return absl::OkStatus(); }
+
+ private:
+  RowReader* reader_;
+
+  // What is read, its key set narrowed by SetColumnFilterMap.
+  ReadArg read_arg_;
+
+  std::vector<const googlesql::Type*> column_types_;
+
+  std::vector<int> leading_key_positions_;
+
+  // The rows, once the read has been made.
+  std::unique_ptr<RowCursorEvaluatorTableIterator> rows_;
+
+  absl::Status read_status_;
 };
 
 absl::StatusOr<std::unique_ptr<const googlesql::AnalyzerOutput>>
@@ -230,9 +373,42 @@ QueryableTable::CreateEvaluatorTableIterator(
       read_arg.change_stream_for_data_table = change_stream_name;
     }
   }
-  std::unique_ptr<RowCursor> cursor;
-  GOOGLESQL_RETURN_IF_ERROR(reader_->Read(read_arg, &cursor));
-  return std::make_unique<RowCursorEvaluatorTableIterator>(std::move(cursor));
+
+  // The leading primary key columns this scan reads and a filter can narrow, by
+  // their position in the scan. Only tables whose googlesql columns mirror the
+  // backend columns one to one qualify, as primary_key_column_indexes_ is in
+  // terms of the latter.
+  std::vector<int> leading_key_positions;
+  if (!config::disable_query_key_filter_pushdown() &&
+      wrapped_table_->owner_change_stream() == nullptr &&
+      columns_.size() == wrapped_table_->columns().size() &&
+      primary_key_column_indexes_.size() ==
+          wrapped_table_->primary_key().size()) {
+    for (int key_column_idx : primary_key_column_indexes_) {
+      if (!IsKeyFilterableType(GetColumn(key_column_idx)->GetType())) {
+        break;
+      }
+      auto scanned = absl::c_find(column_idxs, key_column_idx);
+      if (scanned == column_idxs.end()) {
+        break;
+      }
+      leading_key_positions.push_back(
+          static_cast<int>(scanned - column_idxs.begin()));
+    }
+  }
+  if (leading_key_positions.empty()) {
+    std::unique_ptr<RowCursor> cursor;
+    GOOGLESQL_RETURN_IF_ERROR(reader_->Read(read_arg, &cursor));
+    return std::make_unique<RowCursorEvaluatorTableIterator>(std::move(cursor));
+  }
+  std::vector<const googlesql::Type*> column_types;
+  column_types.reserve(column_idxs.size());
+  for (int idx : column_idxs) {
+    column_types.push_back(GetColumn(idx)->GetType());
+  }
+  return std::make_unique<KeyFilteredTableIterator>(
+      reader_, std::move(read_arg), std::move(column_types),
+      std::move(leading_key_positions));
 }
 
 const googlesql::Column* QueryableTable::FindColumnByName(

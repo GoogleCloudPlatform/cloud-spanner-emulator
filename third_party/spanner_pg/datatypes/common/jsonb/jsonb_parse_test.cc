@@ -40,7 +40,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
-#include "googlesql/base/no_destructor.h"
+#include "absl/base/no_destructor.h"
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "absl/strings/cord.h"
@@ -68,7 +68,7 @@ using ::postgres_translator::test::ValidMemoryContextParameterized;
 constexpr char kUTF8ContinuationByteMinVal = 0b10000000;
 constexpr char kUTF8ContinuationByteMaxVal = 0b10111111;
 
-const googlesql_base::NoDestructor<std::string> kMaxValuePGJSONBString(
+const absl::NoDestructor<std::string> kMaxValuePGJSONBString(
     StrCat(std::string(kMaxPGJSONBNumericWholeDigits, '9'), ".",
            std::string(kMaxPGJSONBNumericFractionalDigits, '9')));
 

@@ -20,6 +20,7 @@
 #include <string>
 
 #include "google/spanner/admin/instance/v1/spanner_instance_admin.pb.h"
+#include "absl/time/clock_interface.h"
 #include "frontend/converters/time.h"
 
 namespace google {
@@ -34,7 +35,7 @@ InstancePartition::InstancePartition(const std::string& name,
                                      const std::string& display_name,
                                      int32_t node_count,
                                      int32_t processing_units,
-                                     googlesql_base::Clock* clock)
+                                     absl::Clock* clock)
     : name_(name),
       config_(config),
       display_name_(display_name),

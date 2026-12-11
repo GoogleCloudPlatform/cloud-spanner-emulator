@@ -96,8 +96,8 @@ cc_library(
         "@com_google_googlesql//googlesql/base",
         "@com_google_googlesql//googlesql/base/testing:status_matchers",
         "@com_google_googletest//:gtest",
+        "@com_google_protobuf//:differencer",
         "@com_google_protobuf//:protobuf",
-        "@com_google_protobuf//:protobuf_headers",
     ],
 )
 

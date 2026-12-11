@@ -73,6 +73,11 @@ cc_library(
     ],
     deps = [
         "//third_party/spanner_pg/src/include",
+        # Kept on :regex (matching utils/mmgr/BUILD) rather than header-only
+        # src/include because regcustom.h is only included via regguts.h from
+        # src/backend/regex/*.c, avoiding linking alwayslink=1 memory.cc into
+        # all src/include consumers.
+        "//third_party/spanner_pg/src/spangres:memory",
     ],
     alwayslink = 1,
 )

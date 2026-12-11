@@ -29,6 +29,7 @@
 #include "backend/schema/catalog/column.h"
 #include "backend/schema/catalog/locality_group.h"
 #include "backend/schema/catalog/table.h"
+#include "backend/schema/ddl/operations.pb.h"
 #include "backend/schema/graph/schema_node.h"
 #include "backend/schema/updater/schema_validation_context.h"
 #include "backend/schema/validators/index_validator.h"
@@ -104,6 +105,12 @@ class Index::Builder {
     instance_->index_type_ = is_expression_index
                                  ? Index::IndexType::kExpressionIndex
                                  : Index::IndexType::kIndex;
+    return *this;
+  }
+
+  Builder& set_expression_index_key_parts(
+      const std::vector<ddl::KeyPartClause>& key_parts) {
+    instance_->expression_index_key_parts_ = key_parts;
     return *this;
   }
 

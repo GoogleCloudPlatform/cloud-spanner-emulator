@@ -103,6 +103,47 @@ std::string TypeToString(const googlesql::Type* type,
   return type_name;
 }
 
+std::string PrintKeyPart(const ddl::KeyPartClause& key_part) {
+  const bool is_descending = key_part.order() == ddl::KeyPartClause::DESC;
+  const std::string key_text = key_part.has_expression_index()
+                                   ? key_part.expression_index().expression()
+                                   : PrintName(key_part.key_name());
+  return absl::Substitute("$0$1", key_text, is_descending ? " DESC" : "");
+}
+
+// Appends `option` formatted as `<option_name> = <value>` to `out` using
+// `option_name` instead of `option.option_name()`.
+void AppendOptionWithName(std::string* out, absl::string_view option_name,
+                          const ddl::SetOption& option) {
+  absl::StrAppend(out, option_name, " = ");
+  if (option.has_null_value()) {
+    absl::StrAppend(out, "NULL");
+  } else if (option.has_bool_value()) {
+    absl::StrAppend(out, option.bool_value() ? "true" : "false");
+  } else if (option.has_int64_value()) {
+    absl::StrAppend(out, option.int64_value());
+  } else if (option.has_double_value()) {
+    absl::StrAppend(out, option.double_value());
+  } else if (option.has_string_value()) {
+    absl::StrAppend(
+        out, googlesql::ToSingleQuotedStringLiteral(option.string_value()));
+  } else if (!option.string_list_value().empty()) {
+    absl::StrAppend(
+        out, "[",
+        absl::StrJoin(option.string_list_value(), ", ",
+                      [](std::string* out, const std::string& val) {
+                        absl::StrAppend(
+                            out, googlesql::ToSingleQuotedStringLiteral(val));
+                      }),
+        "]");
+  }
+}
+
+// Appends `option` formatted as `<option_name> = <value>` to `out`.
+void AppendOption(std::string* out, const ddl::SetOption& option) {
+  AppendOptionWithName(out, option.option_name(), option);
+}
+
 }  // namespace
 
 std::string OnDeleteActionToString(Table::OnDeleteAction action) {
@@ -235,9 +276,17 @@ std::string PrintIndex(const Index* index) {
                   PrintName(index->indexed_table()->Name()), "(");
 
   std::vector<std::string> pk_clause;
-  pk_clause.reserve(index->key_columns().size());
-  for (int i = 0; i < index->key_columns().size(); ++i) {
-    pk_clause.push_back(PrintKeyColumn(index->key_columns()[i]));
+  if (index->is_expression_index()) {
+    pk_clause.reserve(index->expression_index_key_parts().size());
+    for (const ddl::KeyPartClause& key_part :
+         index->expression_index_key_parts()) {
+      pk_clause.push_back(PrintKeyPart(key_part));
+    }
+  } else {
+    pk_clause.reserve(index->key_columns().size());
+    for (int i = 0; i < index->key_columns().size(); ++i) {
+      pk_clause.push_back(PrintKeyColumn(index->key_columns()[i]));
+    }
   }
   absl::StrAppend(&ddl_string, absl::StrJoin(pk_clause, ", "), ")");
 
@@ -364,34 +413,7 @@ std::string PrintView(const View* view) {
 }
 
 std::string PrintOptions(::google::protobuf::RepeatedPtrField<ddl::SetOption> options) {
-  return absl::StrJoin(
-      options, ", ", [](std::string* out, const ddl::SetOption& option) {
-        absl::StrAppend(out, option.option_name(), " = ");
-        if (option.has_null_value()) {
-          absl::StrAppend(out, "NULL");
-        } else if (option.has_bool_value()) {
-          absl::StrAppend(out, option.bool_value() ? "true" : "false");
-        } else if (option.has_int64_value()) {
-          absl::StrAppend(out, option.int64_value());
-        } else if (option.has_double_value()) {
-          absl::StrAppend(out, option.double_value());
-        } else if (option.has_string_value()) {
-          absl::StrAppend(out, googlesql::ToSingleQuotedStringLiteral(
-                                   option.string_value()));
-        } else if (!option.string_list_value().empty()) {
-          absl::StrAppend(
-              out, "[",
-              absl::StrJoin(
-                  option.string_list_value(), ", ",
-                  [](std::string* out, const std::string& option) {
-                    absl::StrAppend(
-                        out, googlesql::ToSingleQuotedStringLiteral(option));
-                  }),
-              "]");
-
-        } else {
-        }
-      });
+  return absl::StrJoin(options, ", ", AppendOption);
 }
 
 std::string PrintChangeStream(const ChangeStream* change_stream) {
@@ -616,6 +638,9 @@ std::string PrintTable(const Table* table) {
   std::string table_string =
       absl::Substitute("CREATE TABLE $0 (\n", PrintName(table->Name()));
   for (const Column* column : table->columns()) {
+    if (column->is_expression_index_injected_column()) {
+      continue;
+    }
     absl::StrAppend(&table_string, "  ", PrintColumn(column), ",\n");
   }
   for (const ForeignKey* foreign_key : table->foreign_keys()) {
@@ -1010,14 +1035,16 @@ absl::StatusOr<std::vector<std::string>> PrintDDLStatements(
   // Print database options.
   const DatabaseOptions* options = schema->options();
   if (options != nullptr) {
-    for (const auto& option : options->options()) {
-      std::string option_name = option.option_name();
-      if (option_name == ddl::kInternalDefaultIsolationLevelOptionName) {
-        option_name = ddl::kDefaultTransactionIsolationOptionName;
-      }
-      statements.push_back(absl::Substitute(
-          "ALTER DATABASE $0 SET OPTIONS ($1 = '$2')", options->Name(),
-          option_name, option.string_value()));
+    for (const ddl::SetOption& option : options->options()) {
+      const absl::string_view option_name =
+          option.option_name() == ddl::kInternalDefaultIsolationLevelOptionName
+              ? absl::string_view(ddl::kDefaultTransactionIsolationOptionName)
+              : absl::string_view(option.option_name());
+      std::string formatted_option;
+      AppendOptionWithName(&formatted_option, option_name, option);
+      statements.push_back(
+          absl::Substitute("ALTER DATABASE $0 SET OPTIONS ($1)",
+                           options->Name(), formatted_option));
     }
   }
 

@@ -1512,9 +1512,45 @@ TEST_F(PGFunctionsTest, ArrayAll) {
   // Null
   EXPECT_THAT(Query("select null = all(array[]::bigint[])"),
               IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select null > all(array[]::bigint[])"),
+              IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select null >= all(array[]::bigint[])"),
+              IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select null < all(array[]::bigint[])"),
+              IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select null <= all(array[]::bigint[])"),
+              IsOkAndHoldsRows({{true}}));
   EXPECT_THAT(Query("select null <> all(array[]::bigint[])"),
               IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select v = all(arr) from "
+                    "(select null::bigint as v, array[]::bigint[] as arr) sub"),
+              IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select v > all(arr) from "
+                    "(select null::bigint as v, array[]::bigint[] as arr) sub"),
+              IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select v >= all(arr) from "
+                    "(select null::bigint as v, array[]::bigint[] as arr) sub"),
+              IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select v < all(arr) from "
+                    "(select null::bigint as v, array[]::bigint[] as arr) sub"),
+              IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select v <= all(arr) from "
+                    "(select null::bigint as v, array[]::bigint[] as arr) sub"),
+              IsOkAndHoldsRows({{true}}));
+  EXPECT_THAT(Query("select k from (select 1 as k, null::bigint as v, "
+                    "array[]::bigint[] as arr union all select 2 as k, "
+                    "null::bigint as v, array[1]::bigint[] as arr) sub "
+                    "where v = all(arr)"),
+              IsOkAndHoldsRows({{1}}));
   EXPECT_THAT(Query("select null = all(array[1, 2]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select null > all(array[1, 2]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select null >= all(array[1, 2]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select null < all(array[1, 2]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select null <= all(array[1, 2]::bigint[])"),
               IsOkAndHoldsRows({{Null<bool>()}}));
   EXPECT_THAT(Query("select null <> all(array[1, 2]::bigint[])"),
               IsOkAndHoldsRows({{Null<bool>()}}));
@@ -1530,6 +1566,97 @@ TEST_F(PGFunctionsTest, ArrayAll) {
               IsOkAndHoldsRows({{Null<bool>()}}));
   EXPECT_THAT(Query("select 3 <> all(array[3, 3, null]::bigint[])"),
               IsOkAndHoldsRows({{false}}));
+
+  // NULL array returns NULL across all operators (subquery/column input).
+  EXPECT_THAT(
+      Query("select 1 = all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select 1 > all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select 1 >= all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select 1 < all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select 1 <= all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select null = all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select null > all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select null >= all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select null < all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select null <= all(arr) from (select null::bigint[] as arr) sub"),
+      IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(
+      Query("select k from (select 1 as k, null::bigint[] as arr "
+            "union all select 2 as k, array[1, 1]::bigint[] as arr) sub "
+            "where 1 = all(arr)"),
+      IsOkAndHoldsRows({{2}}));
+
+  // Failing element combined with NULL returns FALSE (3-valued logic).
+  EXPECT_THAT(Query("select 1 = all(array[2, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 1 = all(array[null, 2]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 1 > all(array[2, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 1 > all(array[null, 1]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 1 >= all(array[2, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 1 >= all(array[null, 2]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 2 < all(array[1, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 2 < all(array[null, 2]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 2 <= all(array[1, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 2 <= all(array[null, 1]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 1 = all(array[1, 2, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 2 > all(array[1, 3, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 2 >= all(array[1, 3, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 2 < all(array[3, 1, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+  EXPECT_THAT(Query("select 2 <= all(array[3, 1, null]::bigint[])"),
+              IsOkAndHoldsRows({{false}}));
+
+  // Passing elements combined with NULL (or all-NULL arrays) return NULL.
+  EXPECT_THAT(Query("select 1 = all(array[1, null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select 2 > all(array[1, null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select 1 >= all(array[1, null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select 1 < all(array[2, null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select 1 <= all(array[1, null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select 1 = all(array[null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select 1 > all(array[null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select 1 >= all(array[null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select 1 < all(array[null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
+  EXPECT_THAT(Query("select 1 <= all(array[null]::bigint[])"),
+              IsOkAndHoldsRows({{Null<bool>()}}));
 }
 
 TEST_F(PGFunctionsTest, ArraySlice) {
