@@ -72,7 +72,7 @@ ARG GCC_MEMORY_COPTS=""
 # GoogleSQL can take 3h+ to build, so caching it saves time when fixing
 # build issues.
 WORKDIR /src
-COPY build/bazel/BUILD build/bazel/farmhash.BUILD build/bazel/googlesql.patch build/bazel/grpc.patch build/bazel/
+COPY build/bazel/BUILD build/bazel/farmhash.BUILD build/bazel/googlesql.patch build/bazel/grpc.patch build/bazel/tcmalloc.patch build/bazel/
 COPY MODULE.bazel MODULE.bazel.lock* .bazelversion .bazelrc BUILD.bazel \
     requirements.txt go.mod go.sum ./
 RUN bazel build -c opt ${BAZEL_JOBS} ${GCC_MEMORY_COPTS} \

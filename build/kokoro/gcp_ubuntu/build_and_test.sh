@@ -32,6 +32,9 @@ function emulator::copy_logs() {
 }
 
 function emulator::build_and_test() {
+  # Prevent build-base's stale USE_BAZEL_VERSION env var from overriding .bazelversion.
+  unset USE_BAZEL_VERSION
+
   # Below we exclude all targets in //third_party/spanner_pg/src/... from
   # building and testing as not all of the PostgreSQL source needs to be built
   # and some targets won't build anyway.

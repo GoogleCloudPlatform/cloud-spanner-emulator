@@ -111,11 +111,13 @@ cc_library(
         ":error_shim",
         ":parser_output_cc_proto",
         "//third_party/spanner_pg/interface:parser_interface",
+        "//third_party/spanner_pg/src/include",
         "//third_party/spanner_pg/util:postgres",
         "@com_google_absl//absl/container:flat_hash_map",
         "@com_google_absl//absl/log",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
     ],
 )
 
@@ -134,6 +136,7 @@ cc_test(
     tags = ["spanner.spangres"],
     deps = [
         ":error_shim",
+        ":parser_output_serialization",
         "//third_party/spanner_pg/function_evaluators:pg_evaluators_implementations",  # build_cleaner: keep
         "//third_party/spanner_pg/interface:pg_evaluators",
         "//third_party/spanner_pg/postgres_includes",
@@ -143,6 +146,8 @@ cc_test(
         "//third_party/spanner_pg/util:postgres",
         "//third_party/spanner_pg/util:valid_memory_context_fixture",
         "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
         "@com_google_googlesql//googlesql/base/testing:status_matchers",
         "@com_google_googletest//:gtest",
         "@com_google_googletest//:gtest_main",

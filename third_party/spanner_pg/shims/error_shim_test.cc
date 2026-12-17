@@ -31,6 +31,7 @@
 
 #include "third_party/spanner_pg/shims/error_shim.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -38,8 +39,12 @@
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include "third_party/spanner_pg/interface/regexp_evaluators.h"
 #include "third_party/spanner_pg/postgres_includes/all.h"
+#include "third_party/spanner_pg/shims/parser_output_serialization.h"
 #include "third_party/spanner_pg/util/pg_list_iterators.h"
 #include "third_party/spanner_pg/util/postgres.h"
 #include "third_party/spanner_pg/util/valid_memory_context_fixture.h"
@@ -58,6 +63,10 @@ using ::testing::HasSubstr;
 using ::testing::StrEq;
 using ::googlesql_base::testing::IsOkAndHolds;
 using ::googlesql_base::testing::StatusIs;
+
+// Arbitrary scalar whose bit pattern (0x41414141) would become a bogus pointer
+// if an IntList cell were ever misread as a Node*.
+constexpr int kSentinelPointerBits = 0x41414141;
 
 class ErrorShimTest : public ValidMemoryContext {
   void TearDown() override {
@@ -277,8 +286,8 @@ TEST_F(ErrorShimTest, StringToNodeTypeConfusionAndInvalidArrayLength) {
           "{RANGETBLENTRY :alias <> :eref <> :rtekind 4 :tablefunc {A_STAR} "
           ":lateral false :inh false :inFromCl false :securityQuals <> "
           ":tableHints <>}"),
-      StatusIs(absl::StatusCode::kUnknown,
-               HasSubstr("expected TableFunc node")));
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("unexpected node type")));
 
   // MergeJoin with a non-List node in :mergeclauses used to size
   // :mergeFamilies.
@@ -295,7 +304,8 @@ TEST_F(ErrorShimTest, StringToNodeTypeConfusionAndInvalidArrayLength) {
           ":skip_mark_restore false :mergeclauses {A_STAR} "
           ":mergeFamilies (1) :mergeCollations <> :mergeStrategies <> "
           ":mergeNullsFirst <>}"),
-      StatusIs(absl::StatusCode::kUnknown, HasSubstr("expected List node")));
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("unexpected node type for List")));
 
   // Valid MergeJoin cases for checked_list_length() with NIL (<>) and a
   // non-empty List.
@@ -532,6 +542,166 @@ TEST_F(ErrorShimTest, StringToNodeConstDatumValidation) {
                          HasSubstr("unexpected end of node string")))
         << "Input: " << input;
   }
+}
+
+// Replaces the balanced `{needle...}` or `({needle...})` substring starting at
+// `needle` with `replacement`.
+absl::StatusOr<std::string> ReplaceBalancedSubtree(
+    absl::string_view serialized, absl::string_view needle,
+    absl::string_view replacement) {
+  std::string result(serialized);
+  size_t start = result.find(needle);
+  if (start == std::string::npos) {
+    return absl::NotFoundError("needle not found in serialized parse tree");
+  }
+  char open_delim = result[start];
+  char close_delim = (open_delim == '(') ? ')' : '}';
+  int depth = 0;
+  size_t end = start;
+  for (; end < result.size(); ++end) {
+    if (result[end] == open_delim) {
+      ++depth;
+    } else if (result[end] == close_delim && --depth == 0) {
+      ++end;
+      break;
+    }
+  }
+  if (depth != 0) {
+    return absl::InvalidArgumentError("unbalanced delimiters in parse tree");
+  }
+  result.replace(start, end - start, replacement);
+  return result;
+}
+
+TEST_F(ErrorShimTest, StringToNodeRejectsMismatchedTypedFieldTag) {
+  const char* sql = "SELECT 1::int4";
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(List * parse_tree, CheckedPgRawParser(sql));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* serialized, CheckedPgNodeToString(parse_tree));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::string spliced,
+      ReplaceBalancedSubtree(serialized, "{TYPENAME ",
+                             "{PARAMREF :number 0 :location 0}"));
+
+  EXPECT_THAT(
+      CheckedPgStringToNode(spliced.c_str()),
+      StatusIs(absl::StatusCode::kInternal, HasSubstr("unexpected node type")));
+}
+
+TEST_F(ErrorShimTest, StringToNodeRejectsNonListInListField) {
+  const char* sql = "WITH x AS (SELECT 1) SELECT 1";
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(List * parse_tree, CheckedPgRawParser(sql));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* serialized, CheckedPgNodeToString(parse_tree));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::string spliced,
+      ReplaceBalancedSubtree(serialized, "({COMMONTABLEEXPR ",
+                             "{PARAMREF :number 0 :location 0}"));
+
+  EXPECT_THAT(CheckedPgStringToNode(spliced.c_str()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("unexpected node type for List")));
+}
+
+TEST_F(ErrorShimTest, StringToNodeRejectsScalarListInPointerListField) {
+  const char* sql = "WITH x AS (SELECT 1) SELECT 1";
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(List * parse_tree, CheckedPgRawParser(sql));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* serialized, CheckedPgNodeToString(parse_tree));
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::string spliced,
+      ReplaceBalancedSubtree(serialized, "({COMMONTABLEEXPR ",
+                             absl::StrCat("(i ", kSentinelPointerBits, ")")));
+
+  EXPECT_THAT(CheckedPgStringToNode(spliced.c_str()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("unexpected node type for List")));
+}
+
+TEST_F(ErrorShimTest, StringToNodeRejectsPointerListInScalarListFields) {
+  CommonTableExpr* cte = makeNode(CommonTableExpr);
+  cte->ctename = pstrdup("x");
+  cte->ctecoltypes = list_make1_oid(INT4OID);
+  cte->ctecoltypmods = list_make1_int(-1);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* serialized, CheckedPgNodeToString(cte));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::string bad_oid_list,
+      ReplaceBalancedSubtree(serialized, "(o ",
+                             "({PARAMREF :number 0 :location 0})"));
+  EXPECT_THAT(CheckedPgStringToNode(bad_oid_list.c_str()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("unexpected node type for List")));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      std::string bad_int_list,
+      ReplaceBalancedSubtree(serialized, "(i ",
+                             "({PARAMREF :number 0 :location 0})"));
+  EXPECT_THAT(CheckedPgStringToNode(bad_int_list.c_str()),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("unexpected node type for List")));
+}
+
+TEST_F(ErrorShimTest, StringToNodeRejectsNonListInAExprRexpr) {
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(List * parse_tree,
+                         CheckedPgRawParser("SELECT 1 IN (2, 3)"));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* serialized, CheckedPgNodeToString(parse_tree));
+
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::string int_list_rexpr,
+        ReplaceBalancedSubtree(serialized, "({A_CONST ",
+                               absl::StrCat("(i ", kSentinelPointerBits, ")")));
+    EXPECT_THAT(CheckedPgStringToNode(int_list_rexpr.c_str()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("unexpected node type for List")));
+
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::string paramref_rexpr,
+        ReplaceBalancedSubtree(serialized, "({A_CONST ",
+                               "{PARAMREF :number 0 :location 0}"));
+    EXPECT_THAT(CheckedPgStringToNode(paramref_rexpr.c_str()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("unexpected node type for List")));
+  }
+
+  {
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(List * parse_tree,
+                         CheckedPgRawParser("SELECT 1 BETWEEN 2 AND 3"));
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* serialized, CheckedPgNodeToString(parse_tree));
+
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+        std::string int_list_rexpr,
+        ReplaceBalancedSubtree(serialized, "({A_CONST ",
+                               absl::StrCat("(i ", kSentinelPointerBits, ")")));
+    EXPECT_THAT(CheckedPgStringToNode(int_list_rexpr.c_str()),
+                StatusIs(absl::StatusCode::kInternal,
+                         HasSubstr("unexpected node type for List")));
+  }
+}
+
+TEST_F(ErrorShimTest, StringToNodeValidatesGroupingSetContentListKind) {
+  GroupingSet* rollup = makeNode(GroupingSet);
+  rollup->kind = GROUPING_SET_ROLLUP;
+  rollup->content = list_make1_int(1);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* rollup_serialized, CheckedPgNodeToString(rollup));
+  EXPECT_THAT(CheckedPgStringToNode(rollup_serialized),
+              StatusIs(absl::StatusCode::kInternal,
+                       HasSubstr("unexpected node type for List")));
+
+  GroupingSet* simple = makeNode(GroupingSet);
+  simple->kind = GROUPING_SET_SIMPLE;
+  simple->content = list_make1_int(1);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(char* simple_serialized, CheckedPgNodeToString(simple));
+  GOOGLESQL_EXPECT_OK(CheckedPgStringToNode(simple_serialized));
+}
+
+TEST_F(ErrorShimTest, DeserializeParseQueryRejectsNonListAndNonRawStmt) {
+  EXPECT_THAT(
+      spangres::DeserializeParseQuery("{PARAMREF :number 0 :location 0}"),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("unexpected node type for parse query list")));
+  EXPECT_THAT(
+      spangres::DeserializeParseQuery("({PARAMREF :number 0 :location 0})"),
+      StatusIs(absl::StatusCode::kInternal,
+               HasSubstr("unexpected element node type in parse query list")));
 }
 
 TEST_F(ErrorShimTest, InvalidStringToByteaErrors) {

@@ -2337,6 +2337,113 @@ absl::StatusOr<googlesql::Value> EvalJsonbBuildObject(
   return CreatePgJsonbValueFromNormalized(jsonb_value);
 }
 
+absl::StatusOr<googlesql::Value> EvalJsonbExtractPathHelper(
+    absl::Span<const googlesql::Value> args, bool unquoted) {
+  GOOGLESQL_RET_CHECK_EQ(args.size(), 2);
+  const googlesql::Type* gsql_pg_jsonb =
+      postgres_translator::spangres::datatypes::GetPgJsonbType();
+  if (args[0].is_null() || args[1].is_null()) {
+    return unquoted ? googlesql::Value::NullString()
+                    : googlesql::Value::Null(gsql_pg_jsonb);
+  }
+
+  GOOGLESQL_RET_CHECK(args[1].type()->IsArray());
+
+  std::vector<std::string> path_elements;
+  path_elements.reserve(args[1].elements().size());
+  for (const googlesql::Value& elem : args[1].elements()) {
+    if (elem.is_null()) {
+      return unquoted ? googlesql::Value::NullString()
+                      : googlesql::Value::Null(gsql_pg_jsonb);
+    }
+    path_elements.push_back(elem.string_value());
+  }
+
+  GOOGLESQL_ASSIGN_OR_RETURN(absl::Cord jsonb_cord, GetPgJsonbNormalizedValue(args[0]));
+  std::vector<std::unique_ptr<TreeNode>> tree_nodes;
+  GOOGLESQL_ASSIGN_OR_RETURN(PgJsonbValue jsonb_value,
+                   PgJsonbValue::Parse(jsonb_cord.Flatten(), &tree_nodes));
+
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      std::optional<PgJsonbValue> result,
+      jsonb_value.FindAtPath(
+          path_elements,
+          PgJsonbValue::FindAtPathMode::kIgnoreStringPathOnArrayError));
+
+  if (!unquoted) {
+    if (!result.has_value()) {
+      return googlesql::Value::Null(gsql_pg_jsonb);
+    }
+    if (result->IsNull()) {
+      return CreatePgJsonbValueFromNormalized(absl::Cord("null"));
+    }
+    return CreatePgJsonbValueFromNormalized(result->Serialize());
+  }
+
+  if (!result.has_value() || result->IsNull()) {
+    return googlesql::Value::NullString();
+  }
+  if (result->IsString()) {
+    return googlesql::Value::String(result->GetString());
+  }
+  return googlesql::Value::String(result->Serialize());
+}
+
+absl::StatusOr<googlesql::Value> EvalJsonbExtractPath(
+    absl::Span<const googlesql::Value> args) {
+  return EvalJsonbExtractPathHelper(args, /*unquoted=*/false);
+}
+
+absl::StatusOr<googlesql::Value> EvalJsonbExtractPathText(
+    absl::Span<const googlesql::Value> args) {
+  return EvalJsonbExtractPathHelper(args, /*unquoted=*/true);
+}
+
+std::unique_ptr<googlesql::Function> JsonbExtractPathFunction(
+    absl::string_view catalog_name) {
+  const googlesql::Type* gsql_pg_jsonb =
+      postgres_translator::spangres::datatypes::GetPgJsonbType();
+  const googlesql::ArrayType* gsql_string_array =
+      googlesql::types::StringArrayType();
+
+  googlesql::FunctionOptions function_options;
+  function_options.set_supports_safe_error_mode(false);
+  function_options.set_arguments_are_coercible(true);
+  function_options.set_evaluator(PGFunctionEvaluator(EvalJsonbExtractPath));
+  return std::make_unique<googlesql::Function>(
+      kPGJsonbExtractPathFunctionName, catalog_name,
+      googlesql::Function::SCALAR,
+      std::vector<googlesql::FunctionSignature>{
+          googlesql::FunctionSignature(gsql_pg_jsonb,
+                                       {gsql_pg_jsonb, gsql_string_array},
+                                       /*context_ptr=*/nullptr),
+      },
+      function_options);
+}
+
+std::unique_ptr<googlesql::Function> JsonbExtractPathTextFunction(
+    absl::string_view catalog_name) {
+  const googlesql::Type* gsql_pg_jsonb =
+      postgres_translator::spangres::datatypes::GetPgJsonbType();
+  const googlesql::Type* gsql_string = googlesql::types::StringType();
+  const googlesql::ArrayType* gsql_string_array =
+      googlesql::types::StringArrayType();
+
+  googlesql::FunctionOptions function_options;
+  function_options.set_supports_safe_error_mode(false);
+  function_options.set_arguments_are_coercible(true);
+  function_options.set_evaluator(PGFunctionEvaluator(EvalJsonbExtractPathText));
+  return std::make_unique<googlesql::Function>(
+      kPGJsonbExtractPathTextFunctionName, catalog_name,
+      googlesql::Function::SCALAR,
+      std::vector<googlesql::FunctionSignature>{
+          googlesql::FunctionSignature(gsql_string,
+                                       {gsql_pg_jsonb, gsql_string_array},
+                                       /*context_ptr=*/nullptr),
+      },
+      function_options);
+}
+
 std::unique_ptr<googlesql::Function> JsonbBuildObjectFunction(
     absl::string_view catalog_name) {
   const googlesql::Type* gsql_pg_jsonb =
@@ -5206,6 +5313,11 @@ SpannerPGFunctions GetSpannerPGFunctions(const std::string& catalog_name) {
   functions.push_back(std::move(jsonb_build_array_func));
   auto jsonb_build_object_func = JsonbBuildObjectFunction(catalog_name);
   functions.push_back(std::move(jsonb_build_object_func));
+  auto jsonb_extract_path_func = JsonbExtractPathFunction(catalog_name);
+  functions.push_back(std::move(jsonb_extract_path_func));
+  auto jsonb_extract_path_text_func =
+      JsonbExtractPathTextFunction(catalog_name);
+  functions.push_back(std::move(jsonb_extract_path_text_func));
   auto jsonb_delete_func = JsonbDeleteFunction(catalog_name);
   functions.push_back(std::move(jsonb_delete_func));
   auto jsonb_delete_path_func = JsonbDeletePathFunction(catalog_name);

@@ -166,6 +166,70 @@ checked_list_length(const void *node)
 	(void) token;				/* in case not used elsewhere */ \
 	local_node->fldname = nodeRead(NULL, 0)
 
+static inline void *
+castTypedNodeImpl(NodeTag expected_type, void *ptr)
+{
+	if (unlikely(ptr != NULL && nodeTag(ptr) != expected_type))
+		ereport(ERROR,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg_internal("unexpected node type: expected %d, got %d",
+								 (int) expected_type, (int) nodeTag(ptr))));
+	return ptr;
+}
+
+/* Read a Node field of a specific concrete NodeTag */
+#define READ_TYPED_NODE_FIELD(fldname, nodetype) \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	(void) token;				/* in case not used elsewhere */ \
+	local_node->fldname = (nodetype *) castTypedNodeImpl(T_##nodetype, nodeRead(NULL, 0))
+
+static inline struct List *
+castTypedListImpl(NodeTag expected_type, void *ptr)
+{
+	if (unlikely(ptr != NULL && nodeTag(ptr) != expected_type))
+		ereport(ERROR,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg_internal("unexpected node type for List: expected %d, got %d",
+								 (int) expected_type, (int) nodeTag(ptr))));
+	return (struct List *) ptr;
+}
+
+static inline struct List *
+castGroupingSetContentListImpl(bool allow_int_list, void *ptr)
+{
+	if (unlikely(ptr != NULL && !IsA(ptr, List) &&
+				 !(allow_int_list && IsA(ptr, IntList))))
+		ereport(ERROR,
+				(errcode(ERRCODE_INTERNAL_ERROR),
+				 errmsg_internal("unexpected node type for List: got %d",
+								 (int) nodeTag(ptr))));
+	return (struct List *) ptr;
+}
+
+/* Read a pointer List field (T_List) */
+#define READ_LIST_FIELD(fldname) \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	(void) token;				/* in case not used elsewhere */ \
+	local_node->fldname = castTypedListImpl(T_List, nodeRead(NULL, 0))
+
+/* Read an integer List field (T_IntList) */
+#define READ_INT_LIST_FIELD(fldname) \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	(void) token;				/* in case not used elsewhere */ \
+	local_node->fldname = castTypedListImpl(T_IntList, nodeRead(NULL, 0))
+
+/* Read an OID List field (T_OidList) */
+#define READ_OID_LIST_FIELD(fldname) \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	(void) token;				/* in case not used elsewhere */ \
+	local_node->fldname = castTypedListImpl(T_OidList, nodeRead(NULL, 0))
+
+/* Read a GroupingSet.content field (T_List, or T_IntList when SIMPLE) */
+#define READ_GROUPING_SET_CONTENT_FIELD(fldname) \
+	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
+	(void) token;				/* in case not used elsewhere */ \
+	local_node->fldname = castGroupingSetContentListImpl(local_node->kind == GROUPING_SET_SIMPLE, nodeRead(NULL, 0))
+
 /* Read a bitmapset field */
 #define READ_BITMAPSET_FIELD(fldname) \
 	token = pg_strtok_or_error(&length);	/* skip :fldname */ \
@@ -240,13 +304,19 @@ _readBitmapset(void)
 	if (token == NULL)
 		elog(ERROR, "incomplete Bitmapset structure");
 	if (length != 1 || token[0] != '(')
-		elog(ERROR, "unrecognized token: \"%.*s\"", length, token);
+		/* SPANGRES BEGIN */
+		elog(ERROR, "unrecognized token: \"%.*s\"",
+			 Min(length, PG_STRTOK_ERRMSG_MAXLEN), token);
+		/* SPANGRES END */
 
 	token = pg_strtok(&length);
 	if (token == NULL)
 		elog(ERROR, "incomplete Bitmapset structure");
 	if (length != 1 || token[0] != 'b')
-		elog(ERROR, "unrecognized token: \"%.*s\"", length, token);
+		/* SPANGRES BEGIN */
+		elog(ERROR, "unrecognized token: \"%.*s\"",
+			 Min(length, PG_STRTOK_ERRMSG_MAXLEN), token);
+		/* SPANGRES END */
 
 	for (;;)
 	{
@@ -260,7 +330,10 @@ _readBitmapset(void)
 			break;
 		val = (int) strtol(token, &endptr, 10);
 		if (endptr != token + length)
-			elog(ERROR, "unrecognized integer: \"%.*s\"", length, token);
+			/* SPANGRES BEGIN */
+			elog(ERROR, "unrecognized integer: \"%.*s\"",
+				 Min(length, PG_STRTOK_ERRMSG_MAXLEN), token);
+			/* SPANGRES END */
 		result = bms_add_member(result, val);
 	}
 
@@ -372,9 +445,14 @@ _readBoolExpr(void)
 	else if (length == 3 && strncmp(token, "not", 3) == 0)
 		local_node->boolop = NOT_EXPR;
 	else
-		elog(ERROR, "unrecognized boolop \"%.*s\"", length, token);
+		/* SPANGRES BEGIN */
+		elog(ERROR, "unrecognized boolop \"%.*s\"",
+			 Min(length, PG_STRTOK_ERRMSG_MAXLEN), token);
+		/* SPANGRES END */
 
-	READ_NODE_FIELD(args);
+	/* SPANGRES BEGIN */
+	READ_LIST_FIELD(args);
+	/* SPANGRES END */
 	READ_LOCATION_FIELD(location);
 
 	READ_DONE();
@@ -436,8 +514,10 @@ _readRangeTblEntry(void)
 	READ_LOCALS(RangeTblEntry);
 
 	/* put alias + eref first to make dump more legible */
-	READ_NODE_FIELD(alias);
-	READ_NODE_FIELD(eref);
+	/* SPANGRES BEGIN */
+	READ_TYPED_NODE_FIELD(alias, Alias);
+	READ_TYPED_NODE_FIELD(eref, Alias);
+	/* SPANGRES END */
 	READ_ENUM_FIELD(rtekind, RTEKind);
 
 	switch (local_node->rtekind)
@@ -446,11 +526,15 @@ _readRangeTblEntry(void)
 			READ_OID_FIELD(relid);
 			READ_CHAR_FIELD(relkind);
 			READ_INT_FIELD(rellockmode);
-			READ_NODE_FIELD(tablesample);
+			/* SPANGRES BEGIN */
+			READ_TYPED_NODE_FIELD(tablesample, TableSampleClause);
+			/* SPANGRES END */
 			READ_UINT_FIELD(perminfoindex);
 			break;
 		case RTE_SUBQUERY:
-			READ_NODE_FIELD(subquery);
+			/* SPANGRES BEGIN */
+			READ_TYPED_NODE_FIELD(subquery, Query);
+			/* SPANGRES END */
 			READ_BOOL_FIELD(security_barrier);
 			/* we re-use these RELATION fields, too: */
 			READ_OID_FIELD(relid);
@@ -461,28 +545,27 @@ _readRangeTblEntry(void)
 		case RTE_JOIN:
 			READ_ENUM_FIELD(jointype, JoinType);
 			READ_INT_FIELD(joinmergedcols);
-			READ_NODE_FIELD(joinaliasvars);
-			READ_NODE_FIELD(joinleftcols);
-			READ_NODE_FIELD(joinrightcols);
-			READ_NODE_FIELD(join_using_alias);
+			/* SPANGRES BEGIN */
+			READ_LIST_FIELD(joinaliasvars);
+			READ_INT_LIST_FIELD(joinleftcols);
+			READ_INT_LIST_FIELD(joinrightcols);
+			READ_TYPED_NODE_FIELD(join_using_alias, Alias);
+			/* SPANGRES END */
 			break;
 		case RTE_FUNCTION:
-			READ_NODE_FIELD(functions);
+			/* SPANGRES BEGIN */
+			READ_LIST_FIELD(functions);
+			/* SPANGRES END */
 			READ_BOOL_FIELD(funcordinality);
 			break;
 		case RTE_TABLEFUNC:
-			READ_NODE_FIELD(tablefunc);
+			/* SPANGRES BEGIN */
+			READ_TYPED_NODE_FIELD(tablefunc, TableFunc);
+			/* SPANGRES END */
 			/* The RTE must have a copy of the column type info, if any */
 			if (local_node->tablefunc)
 			{
-				/* SPANGRES BEGIN */
-				TableFunc  *tf;
-
-				if (!IsA(local_node->tablefunc, TableFunc))
-					elog(ERROR, "expected TableFunc node, got %d",
-						 (int) nodeTag(local_node->tablefunc));
-				tf = local_node->tablefunc;
-				/* SPANGRES END */
+				TableFunc  *tf = local_node->tablefunc;
 
 				local_node->coltypes = tf->coltypes;
 				local_node->coltypmods = tf->coltypmods;
@@ -490,25 +573,31 @@ _readRangeTblEntry(void)
 			}
 			break;
 		case RTE_VALUES:
-			READ_NODE_FIELD(values_lists);
-			READ_NODE_FIELD(coltypes);
-			READ_NODE_FIELD(coltypmods);
-			READ_NODE_FIELD(colcollations);
+			/* SPANGRES BEGIN */
+			READ_LIST_FIELD(values_lists);
+			READ_OID_LIST_FIELD(coltypes);
+			READ_INT_LIST_FIELD(coltypmods);
+			READ_OID_LIST_FIELD(colcollations);
+			/* SPANGRES END */
 			break;
 		case RTE_CTE:
 			READ_STRING_FIELD(ctename);
 			READ_UINT_FIELD(ctelevelsup);
 			READ_BOOL_FIELD(self_reference);
-			READ_NODE_FIELD(coltypes);
-			READ_NODE_FIELD(coltypmods);
-			READ_NODE_FIELD(colcollations);
+			/* SPANGRES BEGIN */
+			READ_OID_LIST_FIELD(coltypes);
+			READ_INT_LIST_FIELD(coltypmods);
+			READ_OID_LIST_FIELD(colcollations);
+			/* SPANGRES END */
 			break;
 		case RTE_NAMEDTUPLESTORE:
 			READ_STRING_FIELD(enrname);
 			READ_FLOAT_FIELD(enrtuples);
-			READ_NODE_FIELD(coltypes);
-			READ_NODE_FIELD(coltypmods);
-			READ_NODE_FIELD(colcollations);
+			/* SPANGRES BEGIN */
+			READ_OID_LIST_FIELD(coltypes);
+			READ_INT_LIST_FIELD(coltypmods);
+			READ_OID_LIST_FIELD(colcollations);
+			/* SPANGRES END */
 			/* we re-use these RELATION fields, too: */
 			READ_OID_FIELD(relid);
 			break;
@@ -524,8 +613,10 @@ _readRangeTblEntry(void)
 	READ_BOOL_FIELD(lateral);
 	READ_BOOL_FIELD(inh);
 	READ_BOOL_FIELD(inFromCl);
-	READ_NODE_FIELD(securityQuals);
-	READ_NODE_FIELD(tableHints);
+	/* SPANGRES BEGIN */
+	READ_LIST_FIELD(securityQuals);
+	READ_LIST_FIELD(tableHints);
+	/* SPANGRES END */
 
 	READ_DONE();
 }
@@ -544,78 +635,125 @@ _readA_Expr(void)
 	if (length == 3 && strncmp(token, "ANY", 3) == 0)
 	{
 		local_node->kind = AEXPR_OP_ANY;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 3 && strncmp(token, "ALL", 3) == 0)
 	{
 		local_node->kind = AEXPR_OP_ALL;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 8 && strncmp(token, "DISTINCT", 8) == 0)
 	{
 		local_node->kind = AEXPR_DISTINCT;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 12 && strncmp(token, "NOT_DISTINCT", 12) == 0)
 	{
 		local_node->kind = AEXPR_NOT_DISTINCT;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 6 && strncmp(token, "NULLIF", 6) == 0)
 	{
 		local_node->kind = AEXPR_NULLIF;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 2 && strncmp(token, "IN", 2) == 0)
 	{
 		local_node->kind = AEXPR_IN;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 4 && strncmp(token, "LIKE", 4) == 0)
 	{
 		local_node->kind = AEXPR_LIKE;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 5 && strncmp(token, "ILIKE", 5) == 0)
 	{
 		local_node->kind = AEXPR_ILIKE;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 7 && strncmp(token, "SIMILAR", 7) == 0)
 	{
 		local_node->kind = AEXPR_SIMILAR;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 7 && strncmp(token, "BETWEEN", 7) == 0)
 	{
 		local_node->kind = AEXPR_BETWEEN;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 11 && strncmp(token, "NOT_BETWEEN", 11) == 0)
 	{
 		local_node->kind = AEXPR_NOT_BETWEEN;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 11 && strncmp(token, "BETWEEN_SYM", 11) == 0)
 	{
 		local_node->kind = AEXPR_BETWEEN_SYM;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 15 && strncmp(token, "NOT_BETWEEN_SYM", 15) == 0)
 	{
 		local_node->kind = AEXPR_NOT_BETWEEN_SYM;
-		READ_NODE_FIELD(name);
+		/* SPANGRES BEGIN */
+		READ_LIST_FIELD(name);
+		/* SPANGRES END */
 	}
 	else if (length == 5 && strncmp(token, ":name", 5) == 0)
 	{
 		local_node->kind = AEXPR_OP;
-		local_node->name = nodeRead(NULL, 0);
+		/* SPANGRES BEGIN */
+		local_node->name = castTypedListImpl(T_List, nodeRead(NULL, 0));
+		/* SPANGRES END */
 	}
 	else
-		elog(ERROR, "unrecognized A_Expr kind: \"%.*s\"", length, token);
+		/* SPANGRES BEGIN */
+		elog(ERROR, "unrecognized A_Expr kind: \"%.*s\"",
+			 Min(length, PG_STRTOK_ERRMSG_MAXLEN), token);
+		/* SPANGRES END */
 
 	READ_NODE_FIELD(lexpr);
-	READ_NODE_FIELD(rexpr);
+	/* SPANGRES BEGIN */
+	if (local_node->kind == AEXPR_IN ||
+		local_node->kind == AEXPR_BETWEEN ||
+		local_node->kind == AEXPR_NOT_BETWEEN ||
+		local_node->kind == AEXPR_BETWEEN_SYM ||
+		local_node->kind == AEXPR_NOT_BETWEEN_SYM)
+	{
+		token = pg_strtok_or_error(&length);	/* skip :rexpr */
+		(void) token;
+		local_node->rexpr =
+			(Node *) castTypedListImpl(T_List, nodeRead(NULL, 0));
+	}
+	else
+	{
+		READ_NODE_FIELD(rexpr);
+	}
+	/* SPANGRES END */
 	READ_LOCATION_FIELD(location);
 
 	READ_DONE();
@@ -636,6 +774,15 @@ _readExtensibleNode(void)
 	/* SPANGRES BEGIN */
 	token = pg_strtok_or_error(&length); /* skip :extnodename */
 	token = pg_strtok_or_error(&length); /* get extnodename */
+	/*
+	 * `length` is the raw escaped token length before debackslash(), so allow
+	 * up to 2x EXTNODENAME_MAX_LEN before rejecting early.
+	 */
+	if (length >= EXTNODENAME_MAX_LEN * 2)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("ExtensibleNodeMethods \"%.*s\" was not registered",
+						Min(length, PG_STRTOK_ERRMSG_MAXLEN), token)));
 	/* SPANGRES END */
 
 	extnodename = nullable_string(token, length);
@@ -667,10 +814,14 @@ _readConstraint(void)
 	READ_ENUM_FIELD(contype, ConstrType);
 	READ_STRING_FIELD(cooked_expr);
 	READ_BOOL_FIELD(deferrable);
-	READ_NODE_FIELD(exclusions);
-	READ_NODE_FIELD(fk_attrs);
+	/* SPANGRES BEGIN */
+	READ_LIST_FIELD(exclusions);
+	READ_LIST_FIELD(fk_attrs);
+	/* SPANGRES END */
 	READ_CHAR_FIELD(fk_del_action);
-	READ_NODE_FIELD(fk_del_set_cols);
+	/* SPANGRES BEGIN */
+	READ_LIST_FIELD(fk_del_set_cols);
+	/* SPANGRES END */
 	READ_CHAR_FIELD(fk_matchtype);
 	READ_CHAR_FIELD(fk_upd_action);
 	READ_CHAR_FIELD(generated_when);
@@ -680,15 +831,21 @@ _readConstraint(void)
 	READ_BOOL_FIELD(initdeferred);
 	READ_BOOL_FIELD(initially_valid);
 	READ_BOOL_FIELD(is_no_inherit);
-	READ_NODE_FIELD(keys);
-	READ_NODE_FIELD(including);
+	/* SPANGRES BEGIN */
+	READ_LIST_FIELD(keys);
+	READ_LIST_FIELD(including);
+	/* SPANGRES END */
 	READ_LOCATION_FIELD(location);
 	READ_BOOL_FIELD(nulls_not_distinct);
-	READ_NODE_FIELD(old_conpfeqop);
+	/* SPANGRES BEGIN */
+	READ_OID_LIST_FIELD(old_conpfeqop);
+	/* SPANGRES END */
 	READ_OID_FIELD(old_pktable_oid);
-	READ_NODE_FIELD(options);
-	READ_NODE_FIELD(pk_attrs);
-	READ_NODE_FIELD(pktable);
+	/* SPANGRES BEGIN */
+	READ_LIST_FIELD(options);
+	READ_LIST_FIELD(pk_attrs);
+	READ_TYPED_NODE_FIELD(pktable, RangeVar);
+	/* SPANGRES END */
 	READ_NODE_FIELD(raw_expr);
 	READ_BOOL_FIELD(skip_validation);
 	READ_ENUM_FIELD(stored_kind, GeneratedColStoreOpt);
@@ -724,7 +881,8 @@ parseNodeString(void)
 
 #include "readfuncs.switch.c"
 	/* SPANGRES BEGIN */
-	elog(WARNING, "badly formatted node string \"%.32s\"...", token);
+	elog(WARNING, "badly formatted node string \"%.*s\"...",
+		 Min(length, PG_STRTOK_ERRMSG_MAXLEN), token);
 
 	ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 		errmsg("statement type is not supported")));
@@ -762,8 +920,12 @@ readDatumInternal(bool typbyval, Size *out_length)
 
 	token = pg_strtok(&tokenLength);	/* read the '[' */
 	if (token == NULL || token[0] != '[')
-		elog(ERROR, "expected \"[\" to start datum, but got \"%s\"; length = %zu",
+		/* SPANGRES BEGIN */
+		elog(ERROR,
+			 "expected \"[\" to start datum, but got \"%.*s\"; length = %zu",
+			 token ? Min(tokenLength, PG_STRTOK_ERRMSG_MAXLEN) : 6,
 			 token ? token : "[NULL]", length);
+		/* SPANGRES END */
 
 	if (typbyval)
 	{
@@ -801,10 +963,12 @@ readDatumInternal(bool typbyval, Size *out_length)
 
 	token = pg_strtok(&tokenLength);	/* read the ']' */
 	if (token == NULL || token[0] != ']')
-		elog(ERROR, "expected \"]\" to end datum, but got \"%s\"; length = %zu",
+		/* SPANGRES BEGIN */
+		elog(ERROR,
+			 "expected \"]\" to end datum, but got \"%.*s\"; length = %zu",
+			 token ? Min(tokenLength, PG_STRTOK_ERRMSG_MAXLEN) : 6,
 			 token ? token : "[NULL]", length);
 
-	/* SPANGRES BEGIN */
 	if (out_length != NULL)
 		*out_length = length;
 	/* SPANGRES END */
@@ -840,8 +1004,9 @@ fnname(int numCols) \
 	if (length == 0) \
 		return NULL;			/* it was "<>", so return NULL pointer */ \
 	if (length != 1 || token[0] != '(') \
-		elog(ERROR, "unrecognized token: \"%.*s\"", length, token); \
-	/* SPANGRES BEGIN */ \
+		/* SPANGRES BEGIN */ \
+		elog(ERROR, "unrecognized token: \"%.*s\"", \
+			 Min(length, PG_STRTOK_ERRMSG_MAXLEN), token); \
 	if (numCols < 0) \
 		elog(ERROR, "invalid scalar array length: %d", numCols); \
 	/* SPANGRES END */ \

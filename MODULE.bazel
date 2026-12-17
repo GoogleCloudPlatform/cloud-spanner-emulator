@@ -221,6 +221,17 @@ bazel_dep(name = "google_benchmark", version = "1.9.5", repo_name = "com_github_
 
 # Memory allocator linked into all binaries, see --custom_malloc in .bazelrc.
 bazel_dep(name = "tcmalloc", version = "0.0.0-20260818-15db23d")
+
+# Move [scratch2] "=&r"(scratch2) from the inline assembly input operand list
+# to the output operand list in the non-asm-goto aarch64 Pop() fallback used by
+# GCC.
+single_version_override(
+    module_name = "tcmalloc",
+    patch_strip = 1,
+    patches = ["//build/bazel:tcmalloc.patch"],
+    version = "0.0.0-20260818-15db23d",
+)
+
 bazel_dep(name = "googlesql", version = "2026.11.3", repo_name = "com_google_googlesql")
 archive_override(
     module_name = "googlesql",

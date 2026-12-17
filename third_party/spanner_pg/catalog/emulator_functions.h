@@ -134,6 +134,10 @@ namespace postgres_translator {
       "pg.jsonb_build_array";
   inline constexpr char kPGJsonbBuildObjectFunctionName[] =
       "pg.jsonb_build_object";
+  inline constexpr char kPGJsonbExtractPathFunctionName[] =
+      "pg.jsonb_extract_path";
+  inline constexpr char kPGJsonbExtractPathTextFunctionName[] =
+      "pg.jsonb_extract_path_text";
   inline constexpr char kPGJsonbDeleteFunctionName[] = "pg.jsonb_delete";
   inline constexpr char kPGJsonbDeletePathFunctionName[] =
       "pg.jsonb_delete_path";
