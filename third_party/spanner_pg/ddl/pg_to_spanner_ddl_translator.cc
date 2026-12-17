@@ -375,6 +375,11 @@ class PostgreSQLToSpannerDDLTranslatorImpl
         google::spanner::emulator::backend::ddl::KeyPartClause::Order& ordering,
         const TranslationOptions& options);
 
+    // Validates that `index_elem` names a column rather than an expression and
+    // returns its column name.
+    absl::StatusOr<absl::string_view> ValidateAndGetColumnName(
+        const IndexElem& index_elem) const;
+
     absl::StatusOr<absl::string_view> GetNodeColumnName(const Node* node);
     const PostgreSQLToSpannerDDLTranslatorImpl& ddl_search_translator_;
 
@@ -4437,10 +4442,11 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::
   // Process token columns.
   for (IndexElem* index_elem :
        StructList<IndexElem*>(create_search_index_stmt.token_columns)) {
+    GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view column_name,
+                     ValidateAndGetColumnName(*index_elem));
     google::spanner::emulator::backend::ddl::TokenColumnDefinition* token_column_definition =
         out.add_token_column_definition();
-    token_column_definition->mutable_token_column()->set_key_name(
-        index_elem->name);
+    token_column_definition->mutable_token_column()->set_key_name(column_name);
     // Tokenlist columns do not support ordering.
     if (index_elem->ordering != SORTBY_DEFAULT ||
         index_elem->nulls_ordering != SORTBY_NULLS_DEFAULT) {
@@ -4455,9 +4461,11 @@ absl::Status PostgreSQLToSpannerDDLTranslatorImpl::
   // Process include(storing) columns.
   for (IndexElem* included_elem :
        StructList<IndexElem*>(create_search_index_stmt.storing)) {
+    GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view column_name,
+                     ValidateAndGetColumnName(*included_elem));
     google::spanner::emulator::backend::ddl::StoredColumnDefinition* stored_column =
         out.add_stored_column_definition();
-    stored_column->set_name(included_elem->name);
+    stored_column->set_name(column_name);
     // Included columns for search index do not support ordering.
     if (included_elem->ordering != SORTBY_DEFAULT ||
         included_elem->nulls_ordering != SORTBY_NULLS_DEFAULT) {
@@ -4557,14 +4565,29 @@ absl::StatusOr<absl::string_view> PostgreSQLToSpannerDDLTranslatorImpl::
 }
 
 absl::StatusOr<absl::string_view> PostgreSQLToSpannerDDLTranslatorImpl::
+    CreateSearchIndexStatementTranslator::ValidateAndGetColumnName(
+        const IndexElem& index_elem) const {
+  if (index_elem.expr != nullptr) {
+    return ddl_search_translator_.UnsupportedTranslationError(
+        "Expressions are not supported in <CREATE SEARCH INDEX> statement.");
+  }
+  GOOGLESQL_RET_CHECK(index_elem.name != nullptr && *index_elem.name != '\0');
+  return index_elem.name;
+}
+
+absl::StatusOr<absl::string_view> PostgreSQLToSpannerDDLTranslatorImpl::
     CreateSearchIndexStatementTranslator::TranslatePartitionBy(
         const IndexElem& index_elem,
         google::spanner::emulator::backend::ddl::KeyPartClause::Order& ordering,
         const TranslationOptions& options) {
+  // Defense in depth: the grammar currently restricts PARTITION BY to column
+  // identifiers.
+  GOOGLESQL_ASSIGN_OR_RETURN(absl::string_view column_name,
+                   ValidateAndGetColumnName(index_elem));
   GOOGLESQL_ASSIGN_OR_RETURN(
       ordering,
       ProcessOrdering(index_elem.ordering, index_elem.nulls_ordering, options));
-  return index_elem.name;
+  return column_name;
 }
 
 absl::Status PostgreSQLToSpannerDDLTranslatorImpl::

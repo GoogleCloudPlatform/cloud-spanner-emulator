@@ -143,6 +143,10 @@ my @enum_types;
 
 # collect types that are abstract (hence no node tag, no support functions)
 my @abstract_types = qw(Node);
+# SPANGRES BEGIN
+# collect types that are supertypes of other node types
+my @supertypes;
+# SPANGRES END
 
 # Special cases that either don't have their own struct or the struct
 # is not in a header file.  We generate node tags for them, but
@@ -381,6 +385,10 @@ foreach my $infile (@ARGV)
 					# If there is a supertype, add those fields, too.
 					if ($supertype)
 					{
+						# SPANGRES BEGIN
+						push @supertypes, $supertype
+						  unless elem $supertype, @supertypes;
+						# SPANGRES END
 						my @superfields;
 						foreach
 						  my $sf (@{ $node_type_info{$supertype}->{fields} })
@@ -909,6 +917,55 @@ printf $rfs $header_comment, 'readfuncs.switch.c';
 print $off $node_includes;
 print $rff $node_includes;
 
+# SPANGRES BEGIN
+my %int_list_fields = map { $_ => 1 } qw(
+  CommonTableExpr.ctecoltypmods
+  FieldStore.fieldnums
+  GroupingFunc.cols
+  GroupingFunc.refs
+  MergeAction.updateColnos
+  ModifyTable.onConflictCols
+  ModifyTable.resultRelations
+  PartitionPruneStepCombine.source_stepids
+  PlannedStmt.resultRelations
+  RangeTblFunction.funccoltypmods
+  SetOperationStmt.colTypmods
+  SubPlan.parParam
+  SubPlan.paramIds
+  SubPlan.setParam
+  TableFunc.coltypmods
+);
+my %oid_list_fields = map { $_ => 1 } qw(
+  Aggref.aggargtypes
+  CommonTableExpr.ctecolcollations
+  CommonTableExpr.ctecoltypes
+  HashJoin.hashcollations
+  HashJoin.hashoperators
+  IndexScan.indexorderbyops
+  ModifyTable.arbiterIndexes
+  PartitionPruneStepOp.cmpfns
+  PlannedStmt.paramExecTypes
+  PlannedStmt.relationOids
+  Query.constraintDeps
+  RangeTblFunction.funccolcollations
+  RangeTblFunction.funccoltypes
+  RowCompareExpr.inputcollids
+  RowCompareExpr.opfamilies
+  RowCompareExpr.opnos
+  SetOperationStmt.colCollations
+  SetOperationStmt.colTypes
+  TableFunc.colcollations
+  TableFunc.coltypes
+);
+foreach my $entry (keys %int_list_fields, keys %oid_list_fields)
+{
+	my ($st, $fl) = split(/\./, $entry, 2);
+	die "unknown List* field \"$entry\" in gen_node_support.pl\n"
+	  unless exists $node_type_info{$st}
+	  && ($node_type_info{$st}->{field_types}{$fl} // '') eq 'List*';
+}
+# SPANGRES END
+
 foreach my $n (@node_types)
 {
 	next if elem $n, @abstract_types;
@@ -1167,7 +1224,41 @@ _read${n}(void)
 			  and !$no_read;
 
 			print $off "\tWRITE_NODE_FIELD($f);\n";
-			print $rff "\tREAD_NODE_FIELD($f);\n" unless $no_read;
+			# SPANGRES BEGIN
+			if (!$no_read)
+			{
+				my $field_type = $1;
+				if ($field_type eq 'List')
+				{
+					my $nf = "$n.$f";
+					if ($nf eq 'GroupingSet.content')
+					{
+						print $rff "\tREAD_GROUPING_SET_CONTENT_FIELD($f);\n";
+					}
+					elsif ($int_list_fields{$nf})
+					{
+						print $rff "\tREAD_INT_LIST_FIELD($f);\n";
+					}
+					elsif ($oid_list_fields{$nf})
+					{
+						print $rff "\tREAD_OID_LIST_FIELD($f);\n";
+					}
+					else
+					{
+						print $rff "\tREAD_LIST_FIELD($f);\n";
+					}
+				}
+				elsif (elem $field_type, @abstract_types
+					or elem $field_type, @supertypes)
+				{
+					print $rff "\tREAD_NODE_FIELD($f);\n";
+				}
+				else
+				{
+					print $rff "\tREAD_TYPED_NODE_FIELD($f, $field_type);\n";
+				}
+			}
+			# SPANGRES END
 		}
 		# arrays of node pointers (currently supported for write only)
 		elsif (($t =~ /^(\w+)\*\*$/ or $t =~ /^struct\s+(\w+)\*\*$/)
@@ -1213,6 +1304,15 @@ _read${n}(void)
 		/* SPANGRES BEGIN */
 		token = pg_strtok_or_error(&length); /* skip methods: */
 		token = pg_strtok_or_error(&length); /* CustomName */
+		/*
+		 * `length` is the raw escaped token length before debackslash(), so
+		 * allow up to 2x EXTNODENAME_MAX_LEN before rejecting early.
+		 */
+		if (length >= EXTNODENAME_MAX_LEN * 2)
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_OBJECT),
+					 errmsg("ExtensibleNodeMethods \"%.*s\" was not registered",
+							Min(length, PG_STRTOK_ERRMSG_MAXLEN), token)));
 		custom_name = nullable_string(token, length);
 		if (custom_name == NULL)
 			elog(ERROR, "custom_name has to be supplied");

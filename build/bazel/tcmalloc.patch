@@ -1,0 +1,25 @@
+diff --git a/tcmalloc/internal/percpu_tcmalloc.h b/tcmalloc/internal/percpu_tcmalloc.h
+--- a/tcmalloc/internal/percpu_tcmalloc.h
++++ b/tcmalloc/internal/percpu_tcmalloc.h
+@@ -943,19 +943,19 @@ inline ABSL_ATTRIBUTE_ALWAYS_INLINE void* TcmallocSlab<NumClasses>::Pop(
+       "5:\n"
+       :
+ #if !TCMALLOC_INTERNAL_PERCPU_USE_RSEQ_ASM_GOTO_OUTPUT
+-      [underflow] "=@cceq"(underflow),
++      [underflow] "=@cceq"(underflow), [scratch2] "=&r"(scratch2),
+ #endif
+       [result] "=&r"(result), [prefetch] "=&r"(prefetch),
+       // Temps
+       [region_start] "=&r"(region_start), [previous] "=&r"(previous),
+       [scratch] "=&r"(scratch)
+       // Real inputs
+       : TCMALLOC_RSEQ_INPUTS,
+ #if TCMALLOC_INTERNAL_PERCPU_USE_RSEQ_ASM_GOTO_OUTPUT
+         [begin_mark_bit] "n"(absl::countr_zero(kBeginMark)),
+ #else
+         [cached_slabs_mask] "r"(TCMALLOC_CACHED_SLABS_MASK),
+-        [begin_mark_mask] "n"(kBeginMark), [scratch2] "=&r"(scratch2),
++        [begin_mark_mask] "n"(kBeginMark),
+ #endif
+         [size_class_lsl2] "r"(size_class << 2)
+       : TCMALLOC_RSEQ_CLOBBER, "memory"

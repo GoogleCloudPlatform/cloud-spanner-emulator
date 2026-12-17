@@ -344,7 +344,11 @@ nodeRead(const char *token, int tok_len)
 			result = parseNodeString();
 			token = pg_strtok(&tok_len);
 			if (token == NULL || token[0] != '}')
-				elog(ERROR, "did not find '}' at end of input node, found '%s'", token ? pnstrdup(token, tok_len) : "NULL");
+				/* SPANGRES BEGIN */
+				elog(ERROR, "did not find '}' at end of input node, found '%.*s'",
+					 token ? Min(tok_len, PG_STRTOK_ERRMSG_MAXLEN) : 4,
+					 token ? token : "NULL");
+				/* SPANGRES END */
 			break;
 		case LEFT_PAREN:
 			{
@@ -376,8 +380,10 @@ nodeRead(const char *token, int tok_len)
 							break;
 						val = (int) strtol(token, &endptr, 10);
 						if (endptr != token + tok_len)
+							/* SPANGRES BEGIN */
 							elog(ERROR, "unrecognized integer: \"%.*s\"",
-								 tok_len, token);
+								 Min(tok_len, PG_STRTOK_ERRMSG_MAXLEN), token);
+							/* SPANGRES END */
 						l = lappend_int(l, val);
 					}
 					result = (Node *) l;
@@ -397,8 +403,10 @@ nodeRead(const char *token, int tok_len)
 							break;
 						val = (Oid) strtoul(token, &endptr, 10);
 						if (endptr != token + tok_len)
+							/* SPANGRES BEGIN */
 							elog(ERROR, "unrecognized OID: \"%.*s\"",
-								 tok_len, token);
+								 Min(tok_len, PG_STRTOK_ERRMSG_MAXLEN), token);
+							/* SPANGRES END */
 						l = lappend_oid(l, val);
 					}
 					result = (Node *) l;
@@ -418,8 +426,10 @@ nodeRead(const char *token, int tok_len)
 							break;
 						val = (TransactionId) strtoul(token, &endptr, 10);
 						if (endptr != token + tok_len)
+							/* SPANGRES BEGIN */
 							elog(ERROR, "unrecognized Xid: \"%.*s\"",
-								 tok_len, token);
+								 Min(tok_len, PG_STRTOK_ERRMSG_MAXLEN), token);
+							/* SPANGRES END */
 						l = lappend_xid(l, val);
 					}
 					result = (Node *) l;
@@ -441,8 +451,10 @@ nodeRead(const char *token, int tok_len)
 							break;
 						val = (int) strtol(token, &endptr, 10);
 						if (endptr != token + tok_len)
+							/* SPANGRES BEGIN */
 							elog(ERROR, "unrecognized integer: \"%.*s\"",
-								 tok_len, token);
+								 Min(tok_len, PG_STRTOK_ERRMSG_MAXLEN), token);
+							/* SPANGRES END */
 						bms = bms_add_member(bms, val);
 					}
 					result = (Node *) bms;
@@ -480,7 +492,10 @@ nodeRead(const char *token, int tok_len)
 			}
 			else
 			{
-				elog(ERROR, "unrecognized token: \"%.*s\"", tok_len, token);
+				/* SPANGRES BEGIN */
+				elog(ERROR, "unrecognized token: \"%.*s\"",
+					 Min(tok_len, PG_STRTOK_ERRMSG_MAXLEN), token);
+				/* SPANGRES END */
 				result = NULL;	/* keep compiler happy */
 			}
 			break;

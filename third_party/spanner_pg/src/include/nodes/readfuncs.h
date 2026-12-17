@@ -35,4 +35,13 @@ extern void *nodeRead(const char *token, int tok_len);
  */
 extern Node *parseNodeString(void);
 
+/* SPANGRES BEGIN */
+/*
+ * Maximum bytes of an untrusted serialized token echoed in error messages.
+ * Set to 32 to match upstream PostgreSQL's "%.32s" truncation in
+ * parseNodeString() (readfuncs.c).
+ */
+#define PG_STRTOK_ERRMSG_MAXLEN 32
+/* SPANGRES END */
+
 #endif							/* READFUNCS_H */

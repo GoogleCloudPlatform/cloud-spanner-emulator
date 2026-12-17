@@ -911,6 +911,36 @@ TEST_F(DdlTest, DisableCreateSearchIndex) {
                        "<CREATE SEARCH INDEX> statement is not supported."));
 }
 
+TEST_F(DdlTest, CreateSearchIndexWithExpressionFails) {
+  for (const std::string& input : std::vector<std::string>{
+           "CREATE SEARCH INDEX index_name ON table_name ((token_columns))",
+           "CREATE SEARCH INDEX index_name ON table_name "
+           "(lower(token_columns))",
+           "CREATE SEARCH INDEX index_name ON table_name (token_columns) "
+           "INCLUDE ((col1))",
+           "CREATE SEARCH INDEX index_name ON table_name (token_columns) "
+           "INCLUDE (lower(col1))",
+       }) {
+    interfaces::ParserBatchOutput parsed_statements =
+        base_helper_.Parser()->ParseBatch(
+            interfaces::ParserParamsBuilder(input).Build());
+    ABSL_CHECK_OK(parsed_statements.global_status());
+    ABSL_CHECK_EQ(parsed_statements.output().size(), 1);
+
+    absl::StatusOr<google::spanner::emulator::backend::ddl::DDLStatementList> statements =
+        base_helper_.Translator()->Translate(parsed_statements,
+                                             {.enable_search_index = true});
+
+    EXPECT_THAT(
+        statements,
+        StatusIs(
+            absl::StatusCode::kFailedPrecondition,
+            "Expressions are not supported in <CREATE SEARCH INDEX> "
+            "statement."))
+        << "input: " << input;
+  }
+}
+
 TEST_F(DdlTest, DisableDropSearchIndex) {
   const std::string input = "DROP SEARCH INDEX index_name";
 

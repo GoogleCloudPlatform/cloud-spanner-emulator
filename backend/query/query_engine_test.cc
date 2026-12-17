@@ -4559,6 +4559,14 @@ TEST_P(QueryEngineTest, JsonbFunctions) {
        R"(SELECT '{"a":1, "b":2, "c":3}'::jsonb ?| array['b', 'd'])"},
       {"jsonb_exists_all",
        R"(SELECT '["a", "b", "c"]'::jsonb ?& array['a', 'b'])"},
+      {"jsonb_extract_path",
+       R"(SELECT jsonb_extract_path('{"a": {"b": 1}}'::jsonb, 'a', 'b'))"},
+      {"jsonb_extract_path_text",
+       R"(SELECT jsonb_extract_path_text('{"a": {"b": "v"}}'::jsonb, 'a', 'b'))"},
+      {"jsonb_extract_path_op",
+       R"(SELECT '{"a": {"b": 1}}'::jsonb #> '{a, b}')"},
+      {"jsonb_extract_path_text_op",
+       R"(SELECT '{"a": {"b": "v"}}'::jsonb #>> '{a, b}')"},
   };
 
   for (const auto& test_case : test_cases) {

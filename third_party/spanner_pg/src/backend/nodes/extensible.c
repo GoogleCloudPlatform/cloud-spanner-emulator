@@ -22,9 +22,26 @@
 
 #include "nodes/extensible.h"
 #include "utils/hsearch.h"
+/* SPANGRES BEGIN */
+#include "utils/memutils.h"
 
-static HTAB *extensible_node_methods = NULL;
-static HTAB *custom_scan_methods = NULL;
+/*
+ * Spangres runs with a thread-local TopMemoryContext that is torn down per
+ * arena, so keep the hash table pointers thread-local and clear them via a
+ * TopMemoryContext reset callback to avoid cross-thread races or dangling
+ * pointers across arena lifecycles.
+ */
+static __thread HTAB *extensible_node_methods = NULL;
+static __thread HTAB *custom_scan_methods = NULL;
+
+static void
+ResetExtensibleNodeHashTable(void *arg)
+{
+	HTAB	  **p_htable = (HTAB **) arg;
+
+	*p_htable = NULL;
+}
+/* SPANGRES END */
 
 typedef struct
 {
@@ -46,12 +63,25 @@ RegisterExtensibleNodeEntry(HTAB **p_htable, const char *htable_label,
 	if (*p_htable == NULL)
 	{
 		HASHCTL		ctl;
+		/* SPANGRES BEGIN */
+		MemoryContextCallback *cb;
+		/* SPANGRES END */
 
 		ctl.keysize = EXTNODENAME_MAX_LEN;
 		ctl.entrysize = sizeof(ExtensibleNodeEntry);
 
+		/* SPANGRES BEGIN */
+		cb = MemoryContextAlloc(TopMemoryContext,
+								sizeof(MemoryContextCallback));
+		cb->func = ResetExtensibleNodeHashTable;
+		cb->arg = p_htable;
+		/* SPANGRES END */
+
 		*p_htable = hash_create(htable_label, 100, &ctl,
 								HASH_ELEM | HASH_STRINGS);
+		/* SPANGRES BEGIN */
+		MemoryContextRegisterResetCallback(TopMemoryContext, cb);
+		/* SPANGRES END */
 	}
 
 	if (strlen(extnodename) >= EXTNODENAME_MAX_LEN)
@@ -101,18 +131,23 @@ GetExtensibleNodeEntry(HTAB *htable, const char *extnodename, bool missing_ok)
 {
 	ExtensibleNodeEntry *entry = NULL;
 
-	if (htable != NULL)
+	/* SPANGRES BEGIN */
+	if (htable != NULL &&
+		strnlen(extnodename, EXTNODENAME_MAX_LEN) < EXTNODENAME_MAX_LEN)
 		entry = (ExtensibleNodeEntry *) hash_search(htable,
 													extnodename,
 													HASH_FIND, NULL);
+	/* SPANGRES END */
 	if (!entry)
 	{
 		if (missing_ok)
 			return NULL;
 		ereport(ERROR,
 				(errcode(ERRCODE_UNDEFINED_OBJECT),
-				 errmsg("ExtensibleNodeMethods \"%s\" was not registered",
-						extnodename)));
+				 /* SPANGRES BEGIN */
+				 errmsg("ExtensibleNodeMethods \"%.*s\" was not registered",
+						EXTNODENAME_MAX_LEN, extnodename)));
+				 /* SPANGRES END */
 	}
 
 	return entry->extnodemethods;

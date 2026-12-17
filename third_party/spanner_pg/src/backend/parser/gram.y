@@ -748,6 +748,7 @@ static void incrementTypeCastCount(int position, core_yyscan_t yyscanner);
  * src/include/parser/kwlist.h and add new keywords to the appropriate one
  * of the reserved-or-not-so-reserved keyword lists, below; search
  * this file for "Keyword category lists".
+ */
 
 /* ordinary key words in alphabetical order */
 %token <keyword> ABORT_P ABSENT ABSOLUTE_P ACCESS ACTION ADD_P ADMIN AFTER

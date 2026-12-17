@@ -3,5 +3,6 @@ CREATE TABLE values(
   id              bigint NOT NULL PRIMARY KEY,
   int_value       bigint,
   double_value    float8,
-  numeric_value   numeric
+  numeric_value   numeric,
+  jsonb_value     jsonb
 );

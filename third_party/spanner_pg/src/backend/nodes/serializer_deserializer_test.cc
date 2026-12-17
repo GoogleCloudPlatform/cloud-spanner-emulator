@@ -233,7 +233,10 @@ TEST_F(SerializationDeserializationTest, A_ArrayExpr) {
   // 'makeAArrayExpr()' is declared static in PG so we can't call it here.
   // Do something equivalent ourselves.
   A_ArrayExpr* a_array_expr_node = makeNode(A_ArrayExpr);
-  a_array_expr_node->elements = list_make2_int(16, 17);  // PlaceHolder values.
+  // SPANGRES BEGIN
+  a_array_expr_node->elements =
+      list_make2(PlaceHolderNode(), PlaceHolderNode());
+  // SPANGRES END
   a_array_expr_node->location = 18;                      // PlaceHolder value.
 
   EXPECT_THAT(a_array_expr_node, CanSerializeAndDeserialize());
@@ -315,7 +318,9 @@ TEST_F(SerializationDeserializationTest, Constraint) {
   constraint->is_no_inherit = true;
   constraint->keys = list_make1(PlaceHolderNode());
   constraint->location = 99;
-  constraint->old_conpfeqop = list_make1(PlaceHolderNode());
+  // SPANGRES BEGIN
+  constraint->old_conpfeqop = list_make1_oid(123);
+  // SPANGRES END
   constraint->old_pktable_oid = 123;
   constraint->options = list_make1(PlaceHolderNode());
   constraint->pk_attrs = list_make1(PlaceHolderNode());
@@ -667,7 +672,15 @@ TEST_F(SerializationDeserializationTest, AExpr) {
     a_expr->kind = kind;
     a_expr->name = list_make1(PlaceHolderNode());
     a_expr->lexpr = PlaceHolderNode();
-    a_expr->rexpr = PlaceHolderNode();
+    // SPANGRES BEGIN
+    if (kind == AEXPR_IN || kind == AEXPR_BETWEEN ||
+        kind == AEXPR_NOT_BETWEEN || kind == AEXPR_BETWEEN_SYM ||
+        kind == AEXPR_NOT_BETWEEN_SYM) {
+      a_expr->rexpr = reinterpret_cast<Node*>(list_make1(PlaceHolderNode()));
+    } else {
+      a_expr->rexpr = PlaceHolderNode();
+    }
+    // SPANGRES END
     a_expr->location = -1;
 
     EXPECT_THAT(a_expr, CanSerializeAndDeserialize());

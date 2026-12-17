@@ -4868,6 +4868,74 @@ TEST_F(EvalJsonbObjectField, ErrorCases) {
               StatusIs(absl::StatusCode::kUnimplemented));
 }
 
+class EvalJsonbExtractPath : public EmulatorFunctionsTest {
+ protected:
+  void SetUp() override {
+    const googlesql::Function* function =
+        functions_[kPGJsonbExtractPathFunctionName].get();
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(evaluator_, (function->GetFunctionEvaluatorFactory())(
+                                         function->signatures().front()));
+  }
+};
+
+TEST_F(EvalJsonbExtractPath, ExtractPathCases) {
+  googlesql::Value jsonb =
+      UnwrapValue(CreatePgJsonbValueWithMemoryContext(R"({"a": {"b": 1}})"));
+  googlesql::Value path = googlesql::values::StringArray({"a", "b"});
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan({jsonb, path})),
+              googlesql_base::testing::IsOkAndHolds(
+                  UnwrapValue(CreatePgJsonbValueWithMemoryContext("1"))));
+
+  googlesql::Value missing_path = googlesql::values::StringArray({"a", "c"});
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan({jsonb, missing_path})),
+              googlesql_base::testing::IsOkAndHolds(CreatePgJsonbNullValue()));
+
+  googlesql::Value null_jsonb =
+      UnwrapValue(CreatePgJsonbValueWithMemoryContext(R"({"a": null})"));
+  googlesql::Value null_path = googlesql::values::StringArray({"a"});
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan({null_jsonb, null_path})),
+              googlesql_base::testing::IsOkAndHolds(
+                  UnwrapValue(CreatePgJsonbValueWithMemoryContext("null"))));
+
+  googlesql::Value null_path_array =
+      googlesql::values::Null(googlesql::types::StringArrayType());
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan({jsonb, null_path_array})),
+              googlesql_base::testing::IsOkAndHolds(CreatePgJsonbNullValue()));
+}
+
+class EvalJsonbExtractPathText : public EmulatorFunctionsTest {
+ protected:
+  void SetUp() override {
+    const googlesql::Function* function =
+        functions_[kPGJsonbExtractPathTextFunctionName].get();
+    GOOGLESQL_ASSERT_OK_AND_ASSIGN(evaluator_, (function->GetFunctionEvaluatorFactory())(
+                                         function->signatures().front()));
+  }
+};
+
+TEST_F(EvalJsonbExtractPathText, ExtractPathTextCases) {
+  googlesql::Value jsonb =
+      UnwrapValue(CreatePgJsonbValueWithMemoryContext(R"({"a": "val"})"));
+  googlesql::Value path = googlesql::values::StringArray({"a"});
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan({jsonb, path})),
+              googlesql_base::testing::IsOkAndHolds(googlesql::values::String("val")));
+
+  googlesql::Value missing_path = googlesql::values::StringArray({"b"});
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan({jsonb, missing_path})),
+              googlesql_base::testing::IsOkAndHolds(googlesql::values::NullString()));
+
+  googlesql::Value null_jsonb =
+      UnwrapValue(CreatePgJsonbValueWithMemoryContext(R"({"a": null})"));
+  googlesql::Value null_path = googlesql::values::StringArray({"a"});
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan({null_jsonb, null_path})),
+              googlesql_base::testing::IsOkAndHolds(googlesql::values::NullString()));
+
+  googlesql::Value null_path_array =
+      googlesql::values::Null(googlesql::types::StringArrayType());
+  EXPECT_THAT(evaluator_(absl::MakeConstSpan({jsonb, null_path_array})),
+              googlesql_base::testing::IsOkAndHolds(googlesql::values::NullString()));
+}
+
 class EvalJsonbTypeof : public EmulatorFunctionsTest {
  protected:
   void SetUp() override {

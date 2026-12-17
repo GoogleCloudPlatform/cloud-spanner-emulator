@@ -1986,6 +1986,265 @@ TEST_F(PGFunctionsTest, JsonBContainmentAndExistenceFunctions) {
               IsOkAndHoldsRows({{false, false, false, false}}));
 }
 
+TEST_F(PGFunctionsTest, JsonBExtractPath) {
+  // Scalar extraction from objects (integer, string, escaped newline, boolean,
+  // numeric string key).
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"a": 1}'::jsonb, 'a'),
+           '{"a": 1}'::jsonb #> '{a}',
+           jsonb_extract_path_text('{"a": 1}'::jsonb, 'a'),
+           '{"a": 1}'::jsonb #>> '{a}')sql"),
+              IsOkAndHoldsRows({{JsonB("1"), JsonB("1"), "1", "1"}}));
+
+  EXPECT_THAT(
+      Query(R"sql(
+    SELECT jsonb_extract_path('{"a": "val"}'::jsonb, 'a'),
+           '{"a": "val"}'::jsonb #> '{a}',
+           jsonb_extract_path_text('{"a": "val"}'::jsonb, 'a'),
+           '{"a": "val"}'::jsonb #>> '{a}')sql"),
+      IsOkAndHoldsRows({{JsonB(R"("val")"), JsonB(R"("val")"), "val", "val"}}));
+
+  EXPECT_THAT(
+      Query(R"sql(
+    SELECT jsonb_extract_path('{"a": "val\nline2"}'::jsonb, 'a'),
+           '{"a": "val\nline2"}'::jsonb #> '{a}',
+           jsonb_extract_path_text('{"a": "val\nline2"}'::jsonb, 'a'),
+           '{"a": "val\nline2"}'::jsonb #>> '{a}')sql"),
+      IsOkAndHoldsRows({{JsonB(R"("val\nline2")"), JsonB(R"("val\nline2")"),
+                         "val\nline2", "val\nline2"}}));
+
+  EXPECT_THAT(
+      Query(R"sql(
+    SELECT jsonb_extract_path('{"a": true}'::jsonb, 'a'),
+           '{"a": true}'::jsonb #> '{a}',
+           jsonb_extract_path_text('{"a": true}'::jsonb, 'a'),
+           '{"a": true}'::jsonb #>> '{a}')sql"),
+      IsOkAndHoldsRows({{JsonB("true"), JsonB("true"), "true", "true"}}));
+
+  EXPECT_THAT(
+      Query(R"sql(
+    SELECT jsonb_extract_path('{"5": "foo"}'::jsonb, '5'),
+           '{"5": "foo"}'::jsonb #> '{5}',
+           jsonb_extract_path_text('{"5": "foo"}'::jsonb, '5'),
+           '{"5": "foo"}'::jsonb #>> '{5}')sql"),
+      IsOkAndHoldsRows({{JsonB(R"("foo")"), JsonB(R"("foo")"), "foo", "foo"}}));
+
+  // Empty path returns the root JSONB value for objects and scalars.
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"a": 1}'::jsonb, VARIADIC array[]::text[]),
+           '{"a": 1}'::jsonb #> '{}'::text[],
+           jsonb_extract_path_text('{"a": 1}'::jsonb, VARIADIC array[]::text[]),
+           '{"a": 1}'::jsonb #>> '{}'::text[])sql"),
+              IsOkAndHoldsRows({{JsonB(R"({"a": 1})"), JsonB(R"({"a": 1})"),
+                                 R"({"a": 1})", R"({"a": 1})"}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT '"hello"'::jsonb #> '{}'::text[],
+           '"hello"'::jsonb #>> '{}'::text[],
+           'null'::jsonb #> '{}'::text[],
+           'null'::jsonb #>> '{}'::text[],
+           '123'::jsonb #> '{}'::text[],
+           '123'::jsonb #>> '{}'::text[],
+           'true'::jsonb #> '{}'::text[],
+           'true'::jsonb #>> '{}'::text[])sql"),
+              IsOkAndHoldsRows({{JsonB(R"("hello")"), "hello", JsonB("null"),
+                                 Null<std::string>(), JsonB("123"), "123",
+                                 JsonB("true"), "true"}}));
+
+  // Array indexing (non-negative, negative, out-of-bounds, and non-integer).
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('[10, 20]'::jsonb, '0'),
+           '[10, 20]'::jsonb #> '{0}',
+           jsonb_extract_path_text('[10, 20]'::jsonb, '0'),
+           '[10, 20]'::jsonb #>> '{0}')sql"),
+              IsOkAndHoldsRows({{JsonB("10"), JsonB("10"), "10", "10"}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('[10, 20]'::jsonb, '-1'),
+           '[10, 20]'::jsonb #> '{-1}',
+           jsonb_extract_path_text('[10, 20]'::jsonb, '-1'),
+           '[10, 20]'::jsonb #>> '{-1}')sql"),
+              IsOkAndHoldsRows({{JsonB("20"), JsonB("20"), "20", "20"}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('[10, 20]'::jsonb, '5'),
+           '[10, 20]'::jsonb #> '{-5}',
+           jsonb_extract_path_text('[10, 20]'::jsonb, '5'),
+           '[10, 20]'::jsonb #>> '{-5}')sql"),
+              IsOkAndHoldsRows({{Null<JsonB>(), Null<JsonB>(),
+                                 Null<std::string>(), Null<std::string>()}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('[10, 20]'::jsonb, 'a'),
+           '[10, 20]'::jsonb #> '{a}',
+           jsonb_extract_path_text('[10, 20]'::jsonb, 'a'),
+           '[10, 20]'::jsonb #>> '{a}')sql"),
+              IsOkAndHoldsRows({{Null<JsonB>(), Null<JsonB>(),
+                                 Null<std::string>(), Null<std::string>()}}));
+
+  // Missing keys, partial misses, and over-extended paths return SQL NULL.
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"a": 1}'::jsonb, 'b'),
+           '{"a": 1}'::jsonb #> '{b}',
+           jsonb_extract_path_text('{"a": 1}'::jsonb, 'b'),
+           '{"a": 1}'::jsonb #>> '{b}')sql"),
+              IsOkAndHoldsRows({{Null<JsonB>(), Null<JsonB>(),
+                                 Null<std::string>(), Null<std::string>()}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"a": {"b": 1}}'::jsonb, 'a', 'x'),
+           jsonb_extract_path_text('{"a": {"b": 1}}'::jsonb, 'a', 'x'),
+           jsonb_extract_path('{"a": {"b": 1}}'::jsonb, 'a', 'b', 'c'),
+           jsonb_extract_path_text('{"a": {"b": 1}}'::jsonb, 'a', 'b', 'c'))sql"),
+              IsOkAndHoldsRows({{Null<JsonB>(), Null<std::string>(),
+                                 Null<JsonB>(), Null<std::string>()}}));
+
+  // SQL NULL inputs and path elements vs. JSON null values.
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"a": {"NULL": 1}}'::jsonb, 'a', NULL::text),
+           '{"a": {"NULL": 1}}'::jsonb #> '{a, NULL}'::text[],
+           jsonb_extract_path_text('{"a": {"NULL": 1}}'::jsonb, 'a', NULL::text),
+           '{"a": {"NULL": 1}}'::jsonb #>> '{a, NULL}'::text[])sql"),
+              IsOkAndHoldsRows({{Null<JsonB>(), Null<JsonB>(),
+                                 Null<std::string>(), Null<std::string>()}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"a": 1}'::jsonb, VARIADIC NULL::text[]),
+           '{"a": 1}'::jsonb #> NULL::text[],
+           jsonb_extract_path_text('{"a": 1}'::jsonb, VARIADIC NULL::text[]),
+           '{"a": 1}'::jsonb #>> NULL::text[])sql"),
+              IsOkAndHoldsRows({{Null<JsonB>(), Null<JsonB>(),
+                                 Null<std::string>(), Null<std::string>()}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path(NULL::jsonb, 'a'),
+           NULL::jsonb #> '{a}',
+           jsonb_extract_path_text(NULL::jsonb, 'a'),
+           NULL::jsonb #>> '{a}')sql"),
+              IsOkAndHoldsRows({{Null<JsonB>(), Null<JsonB>(),
+                                 Null<std::string>(), Null<std::string>()}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"a": null}'::jsonb, 'a'),
+           '{"a": null}'::jsonb #> '{a}',
+           jsonb_extract_path_text('{"a": null}'::jsonb, 'a'),
+           '{"a": null}'::jsonb #>> '{a}')sql"),
+              IsOkAndHoldsRows({{JsonB("null"), JsonB("null"),
+                                 Null<std::string>(), Null<std::string>()}}));
+
+  // VARIADIC array argument.
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"a": {"b": 1}}'::jsonb, VARIADIC ARRAY['a', 'b']),
+           jsonb_extract_path_text('{"a": {"b": 1}}'::jsonb, VARIADIC ARRAY['a', 'b']))sql"),
+              IsOkAndHoldsRows({{JsonB("1"), "1"}}));
+
+  // Keys containing special characters (quotes, newlines, backslashes, spaces).
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"a\"b": 1}'::jsonb, 'a"b'),
+           '{"a\"b": 1}'::jsonb #> '{"a\"b"}',
+           jsonb_extract_path_text('{"a\"b": 1}'::jsonb, 'a"b'),
+           '{"a\"b": 1}'::jsonb #>> '{"a\"b"}')sql"),
+              IsOkAndHoldsRows({{JsonB("1"), JsonB("1"), "1", "1"}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"c\nd": 2}'::jsonb, E'c\nd'),
+           '{"c\nd": 2}'::jsonb #> ARRAY[E'c\nd'],
+           jsonb_extract_path_text('{"c\nd": 2}'::jsonb, E'c\nd'),
+           '{"c\nd": 2}'::jsonb #>> ARRAY[E'c\nd'])sql"),
+              IsOkAndHoldsRows({{JsonB("2"), JsonB("2"), "2", "2"}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"e\\f": 3}'::jsonb, 'e\f'),
+           '{"e\\f": 3}'::jsonb #> '{e\\f}',
+           jsonb_extract_path_text('{"e\\f": 3}'::jsonb, 'e\f'),
+           '{"e\\f": 3}'::jsonb #>> '{e\\f}')sql"),
+              IsOkAndHoldsRows({{JsonB("3"), JsonB("3"), "3", "3"}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"g h": 4}'::jsonb, 'g h'),
+           '{"g h": 4}'::jsonb #> '{"g h"}',
+           jsonb_extract_path_text('{"g h": 4}'::jsonb, 'g h'),
+           '{"g h": 4}'::jsonb #>> '{"g h"}')sql"),
+              IsOkAndHoldsRows({{JsonB("4"), JsonB("4"), "4", "4"}}));
+
+  // Deep object, mixed object/array, and multi-dimensional array nesting.
+  EXPECT_THAT(
+      Query(R"sql(
+    SELECT jsonb_extract_path('{"a": {"b": {"c": {"d": "nested_val"}}}}'::jsonb, 'a', 'b', 'c', 'd'),
+           '{"a": {"b": {"c": {"d": "nested_val"}}}}'::jsonb #> '{a, b, c, d}',
+           jsonb_extract_path_text('{"a": {"b": {"c": {"d": "nested_val"}}}}'::jsonb, 'a', 'b', 'c', 'd'),
+           '{"a": {"b": {"c": {"d": "nested_val"}}}}'::jsonb #>> '{a, b, c, d}')sql"),
+      IsOkAndHoldsRows({{JsonB(R"("nested_val")"), JsonB(R"("nested_val")"),
+                         "nested_val", "nested_val"}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('{"users": [{"name": "alice"}, {"name": "bob", "roles": ["admin", "user"]}]}'::jsonb, 'users', '1', 'roles', '0'),
+           '{"users": [{"name": "alice"}, {"name": "bob", "roles": ["admin", "user"]}]}'::jsonb #> '{users, 1, roles, 0}',
+           jsonb_extract_path_text('{"users": [{"name": "alice"}, {"name": "bob", "roles": ["admin", "user"]}]}'::jsonb, 'users', '1', 'roles', '0'),
+           '{"users": [{"name": "alice"}, {"name": "bob", "roles": ["admin", "user"]}]}'::jsonb #>> '{users, 1, roles, 0}')sql"),
+              IsOkAndHoldsRows({{JsonB(R"("admin")"), JsonB(R"("admin")"),
+                                 "admin", "admin"}}));
+
+  EXPECT_THAT(Query(R"sql(
+    SELECT jsonb_extract_path('[[10, 20], [30, 40]]'::jsonb, '1', '0'),
+           '[[10, 20], [30, 40]]'::jsonb #> '{1, 0}',
+           jsonb_extract_path_text('[[10, 20], [30, 40]]'::jsonb, '1', '0'),
+           '[[10, 20], [30, 40]]'::jsonb #>> '{1, 0}')sql"),
+              IsOkAndHoldsRows({{JsonB("30"), JsonB("30"), "30", "30"}}));
+
+  // Table column extraction.
+  GOOGLESQL_EXPECT_OK(MultiInsert(
+      "values", {"id", "jsonb_value"},
+      {{1, JsonB(R"({"profile": {"name": "Alice", "tags": ["eng", "db"]}})")},
+       {2, JsonB(R"({"profile": {"name": "Bob", "tags": ["pm"]}})")},
+       {3, Null<JsonB>()}}));
+  EXPECT_THAT(
+      Query(R"sql(
+        SELECT id,
+               jsonb_extract_path(jsonb_value, 'profile', 'name'),
+               jsonb_value #> '{profile, tags, 0}',
+               jsonb_extract_path_text(jsonb_value, 'profile', 'name'),
+               jsonb_value #>> '{profile, tags, 1}'
+        FROM values
+        ORDER BY id)sql"),
+      IsOkAndHoldsRows(
+          {{1, JsonB(R"("Alice")"), JsonB(R"("eng")"), "Alice", "db"},
+           {2, JsonB(R"("Bob")"), JsonB(R"("pm")"), "Bob", Null<std::string>()},
+           {3, Null<JsonB>(), Null<JsonB>(), Null<std::string>(),
+            Null<std::string>()}}));
+
+  // Error cases: missing arguments, non-VARIADIC array argument, invalid jsonb.
+  EXPECT_THAT(Query("SELECT jsonb_extract_path()"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("does not exist")));
+  EXPECT_THAT(Query(R"sql(SELECT jsonb_extract_path('{"a": 1}'::jsonb))sql"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("does not exist")));
+  EXPECT_THAT(Query("SELECT jsonb_extract_path_text()"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("does not exist")));
+  EXPECT_THAT(
+      Query(R"sql(SELECT jsonb_extract_path_text('{"a": 1}'::jsonb))sql"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("does not exist")));
+  EXPECT_THAT(
+      Query(
+          R"sql(SELECT jsonb_extract_path('{"a": {"b": 1}}'::jsonb, ARRAY['a', 'b']))sql"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("does not exist")));
+  EXPECT_THAT(
+      Query(
+          R"sql(SELECT jsonb_extract_path_text('{"a": {"b": 1}}'::jsonb, ARRAY['a', 'b']))sql"),
+      StatusIs(absl::StatusCode::kInvalidArgument,
+               HasSubstr("does not exist")));
+  EXPECT_THAT(Query("SELECT jsonb_extract_path('', 'a')"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("invalid input syntax")));
+  EXPECT_THAT(Query("SELECT jsonb_extract_path_text('', 'a')"),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("invalid input syntax")));
+}
+
 TEST_F(PGFunctionsTest, ExtendedTypeCastTest) {
   // Cast <TYPE> to PG.NUMERIC.
   EXPECT_THAT(Query(R"(SELECT CAST(1.1 AS numeric))"),

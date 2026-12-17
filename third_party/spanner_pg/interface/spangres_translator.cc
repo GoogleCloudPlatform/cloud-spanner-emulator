@@ -446,7 +446,25 @@ SpangresTranslator::TranslateParsedTree(
         << "Expected CreateFunctionStmt in TranslateParsedFunctionBody";
     CreateFunctionStmt* create_function_stmt =
         internal::PostgresCastNode(CreateFunctionStmt, raw_stmt->stmt);
+    GOOGLESQL_RET_CHECK_NE(create_function_stmt->funcname, nullptr)
+        << "Function name should not be null";
+    GOOGLESQL_RET_CHECK(IsA(create_function_stmt->funcname, List))
+        << "Function name should be a List, got tag "
+        << nodeTag(create_function_stmt->funcname);
+    GOOGLESQL_RET_CHECK_GT(list_length(create_function_stmt->funcname), 0)
+        << "Function name list should not be empty";
+    for (ListCell* lc = list_head(create_function_stmt->funcname);
+         lc != nullptr; lc = lnext(create_function_stmt->funcname, lc)) {
+      void* name_elem = lfirst(lc);
+      GOOGLESQL_RET_CHECK(name_elem != nullptr && IsA(name_elem, String))
+          << "Function name element should be a non-null String";
+      GOOGLESQL_RET_CHECK_NE(static_cast<String*>(name_elem)->sval, nullptr)
+          << "Function name element should be a non-null String";
+    }
     params.function_name = create_function_stmt->funcname;
+    GOOGLESQL_RET_CHECK(create_function_stmt->parameters == nullptr ||
+              IsA(create_function_stmt->parameters, List))
+        << "Expected List for CreateFunctionStmt parameters";
     params.num_input_arguments = list_length(create_function_stmt->parameters);
     params.input_argument_names = nullptr;
     if (params.num_input_arguments > 0) {
@@ -456,8 +474,10 @@ SpangresTranslator::TranslateParsedTree(
     for (ListCell* lc = list_head(create_function_stmt->parameters);
          lc != nullptr; lc = lnext(create_function_stmt->parameters, lc)) {
       int i = list_cell_number(create_function_stmt->parameters, lc);
+      GOOGLESQL_RET_CHECK(lfirst(lc) != nullptr && IsA(lfirst(lc), FunctionParameter))
+          << "Expected FunctionParameter in CreateFunctionStmt parameters";
       FunctionParameter* func_param =
-          internal::PostgresCastNode(FunctionParameter, lfirst(lc));
+          static_cast<FunctionParameter*>(lfirst(lc));
       // Note that the parameter name is 1-based, not 0-based.
       std::string default_param_name = GetUdfParameterName(i + 1);
       if (func_param->name != nullptr) {
@@ -985,12 +1005,23 @@ SpangresTranslator::TranslateParsedFunctionBody(
     GOOGLESQL_RET_CHECK_NE(query, nullptr) << "Query should not be null";
     GOOGLESQL_RET_CHECK_NE(params.function_name, nullptr)
         << "Function name should not be null";
-    char* funcName = strVal(llast(params.function_name));
+    GOOGLESQL_RET_CHECK(IsA(params.function_name, List))
+        << "Function name should be a List, got tag "
+        << nodeTag(params.function_name);
+    GOOGLESQL_RET_CHECK_GT(list_length(params.function_name), 0)
+        << "Function name list should not be empty";
+    void* last_name = llast(params.function_name);
+    GOOGLESQL_RET_CHECK(last_name != nullptr && IsA(last_name, String))
+        << "Function name element should be a non-null String";
+    String* last_name_node = static_cast<String*>(last_name);
+    GOOGLESQL_RET_CHECK_NE(last_name_node->sval, nullptr)
+        << "Function name element should be a non-null String";
+    char* func_name = last_name_node->sval;
 
     GOOGLESQL_ASSIGN_OR_RETURN(
         absl::string_view deparsed,
         CheckedPgDeparseFunctionBody(query, params.input_argument_names,
-                                     params.num_input_arguments, funcName));
+                                     params.num_input_arguments, func_name));
     // Remove the prefixed "RETURN " from the deparsed query.
     deparsed = absl::StripPrefix(deparsed, "RETURN ");
 

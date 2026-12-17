@@ -35,14 +35,53 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/strings/str_cat.h"
 #include "third_party/spanner_pg/interface/parser_output.h"
 #include "third_party/spanner_pg/shims/error_shim.h"
 #include "third_party/spanner_pg/util/postgres.h"
+#include "third_party/spanner_pg/src/include/nodes/nodes.h"
+#include "third_party/spanner_pg/src/include/nodes/parsenodes.h"
+#include "third_party/spanner_pg/src/include/nodes/pg_list.h"
 #include "googlesql/base/status_macros.h"
 
 namespace postgres_translator::spangres {
 
 using interfaces::ParserOutputMetadata;
+
+namespace {
+
+absl::Status ValidateStatementHints(const List* hints) {
+  if (hints == nullptr) {
+    return absl::OkStatus();
+  }
+  if (!IsA(hints, List)) {
+    return absl::InternalError(absl::StrCat(
+        "Expected List for RawStmt statementHints, got node tag ",
+        static_cast<int>(nodeTag(hints))));
+  }
+  if (hints->length <= 0 || hints->elements == nullptr) {
+    return absl::InternalError("RawStmt statementHints list is empty");
+  }
+  for (int i = 0; i < hints->length; ++i) {
+    void* hint_elem = hints->elements[i].ptr_value;
+    if (hint_elem == nullptr) {
+      return absl::InternalError("RawStmt statementHints contains null entry");
+    }
+    if (!IsA(hint_elem, DefElem)) {
+      return absl::InternalError(absl::StrCat(
+          "Expected DefElem in RawStmt statementHints, got node tag ",
+          static_cast<int>(nodeTag(hint_elem))));
+    }
+    const DefElem* def_elem = static_cast<const DefElem*>(hint_elem);
+    if (def_elem->defname == nullptr) {
+      return absl::InternalError("DefElem::defname must not be null");
+    }
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
 
 absl::flat_hash_map<int, int> TokenLocationsFromProto(
     const ParserOutputProto& proto) {
@@ -97,10 +136,31 @@ absl::StatusOr<List*> DeserializeParseQuery(
     const std::string& serialized_parse_tree) {
   GOOGLESQL_ASSIGN_OR_RETURN(void* generic_node_ptr,
                    DeserializeParseTree(serialized_parse_tree));
-
-  return generic_node_ptr == nullptr
-             ? nullptr
-             : internal::PostgresCastNode(List, generic_node_ptr);
+  if (generic_node_ptr == nullptr) {
+    return nullptr;
+  }
+  if (!IsA(generic_node_ptr, List)) {
+    return absl::InternalError(
+        absl::StrCat("unexpected node type for parse query list: got ",
+                     static_cast<int>(nodeTag(generic_node_ptr))));
+  }
+  List* list = static_cast<List*>(generic_node_ptr);
+  if (list->length <= 0 || list->elements == nullptr) {
+    return absl::InternalError("Deserialized parse tree list is empty");
+  }
+  for (int i = 0; i < list->length; ++i) {
+    void* elem = list->elements[i].ptr_value;
+    if (elem == nullptr || nodeTag(elem) != T_RawStmt) {
+      return absl::InternalError(
+          "unexpected element node type in parse query list: Expected RawStmt");
+    }
+    const RawStmt* raw_stmt = static_cast<const RawStmt*>(elem);
+    if (raw_stmt->stmt == nullptr) {
+      return absl::InternalError("RawStmt::stmt must not be null");
+    }
+    GOOGLESQL_RETURN_IF_ERROR(ValidateStatementHints(raw_stmt->statementHints));
+  }
+  return list;
 }
 
 absl::StatusOr<Node*> DeserializeParseExpression(
