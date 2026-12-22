@@ -208,7 +208,7 @@ cc_library(
         "//third_party/spanner_pg/datatypes/extended:pg_jsonb_type",
         "//third_party/spanner_pg/datatypes/extended:pg_numeric_type",
         "//third_party/spanner_pg/datatypes/extended:pg_oid_type",
-        "//third_party/spanner_pg/interface:emulator_builtin_function_catalog",
+        "//third_party/spanner_pg/interface:interfaces_with_stub_implementations",
         "//third_party/spanner_pg/postgres_includes",
         "@com_google_absl//absl/base:core_headers",
         "@com_google_absl//absl/base:no_destructor",

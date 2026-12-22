@@ -99,8 +99,18 @@ namespace spangres {
 using ::postgres_translator::internal::GetUdfParameterName;
 
 namespace {
-const char* FormatNode(const void* obj) {
-  return pretty_format_node_dump(nodeToString(obj));
+std::string FormatNode(const void* obj) {
+  absl::StatusOr<char*> node_str = CheckedPgNodeToString(obj);
+  if (!node_str.ok()) {
+    return absl::StrCat("Failed to serialize node: ",
+                        node_str.status().ToString());
+  }
+  absl::StatusOr<char*> formatted = CheckedPgPrettyFormatNodeDump(*node_str);
+  if (!formatted.ok()) {
+    return absl::StrCat("Failed to pretty-format node: ",
+                        formatted.status().ToString());
+  }
+  return *formatted;
 }
 
 bool IsRawNullConstant(const Node* node) {
@@ -468,8 +478,10 @@ SpangresTranslator::TranslateParsedTree(
     params.num_input_arguments = list_length(create_function_stmt->parameters);
     params.input_argument_names = nullptr;
     if (params.num_input_arguments > 0) {
-      params.input_argument_names = static_cast<char**>(
-          palloc0(sizeof(char*) * params.num_input_arguments));
+      GOOGLESQL_ASSIGN_OR_RETURN(
+          void* input_argument_names,
+          CheckedPgPalloc0(sizeof(char*) * params.num_input_arguments));
+      params.input_argument_names = static_cast<char**>(input_argument_names);
     }
     for (ListCell* lc = list_head(create_function_stmt->parameters);
          lc != nullptr; lc = lnext(create_function_stmt->parameters, lc)) {

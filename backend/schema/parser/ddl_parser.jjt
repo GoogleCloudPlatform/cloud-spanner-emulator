@@ -548,6 +548,7 @@ void create_vector_index_statement() :
   [ options_clause() ]
 }
 
+
 void token_key_list() :
 {}
 {
@@ -1035,6 +1036,7 @@ void alter_schema_statement() :
   <SCHEMA> [ if_exists() ] (qualified_identifier() #name)
   [ <SET> options_clause() ]
 }
+
 
 void alter_model_statement() :
 {}

@@ -517,7 +517,7 @@ db_encoding_convert(int encoding, char **str)
 // one set below
 static pthread_once_t init_locale_once = PTHREAD_ONCE_INIT;
 
-void initialize_locale() {
+void initialize_locale(void) {
 	// We malloc instead of palloc, because the variable is long lived.
 	struct lconv* result_locale = malloc(sizeof(struct lconv));
 	char* old_locale;
@@ -665,7 +665,7 @@ cache_single_string(char **dst, const char *src, int encoding)
 // one set below
 static pthread_once_t init_cache_locale_time_once = PTHREAD_ONCE_INIT;
 
-void initialize_cache_locale_time() {
+void initialize_cache_locale_time(void) {
 	char* old_locale = strdup(setlocale(LC_TIME, NULL));
 	setlocale(LC_TIME, kDefaultLocale);
 

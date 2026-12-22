@@ -50,6 +50,7 @@ cc_library(
     ],
     deps = [
         "//third_party/spanner_pg/interface:memory_reservation_manager",
+        "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/log",
     ],
     alwayslink = 1,

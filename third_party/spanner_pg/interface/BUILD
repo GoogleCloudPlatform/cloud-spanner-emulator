@@ -526,6 +526,7 @@ cc_test(
     name = "emulator_parser_test",
     srcs = ["emulator_parser_test.cc"],
     deps = [
+        ":emulator_builtin_function_catalog",
         ":emulator_parser",
         ":interfaces_with_stub_implementations",
         ":pg_arena_factory",

@@ -105,7 +105,9 @@ cc_library(
     name = "config",
     srcs = ["config.cc"],
     hdrs = ["config.h"],
-    deps = ["@com_google_absl//absl/flags:flag"],
+    deps = [
+        "@com_google_absl//absl/flags:flag",
+    ],
 )
 
 cc_library(

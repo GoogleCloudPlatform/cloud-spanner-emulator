@@ -37,10 +37,13 @@
 
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/escaping.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/strings/substitute.h"
+#include "third_party/spanner_pg/errors/error_catalog.h"
+#include "third_party/spanner_pg/interface/ereport.h"
 #include "third_party/spanner_pg/postgres_includes/all.h"
 #include "third_party/spanner_pg/shims/error_shim.h"
 #include "googlesql/base/ret_check.h"
@@ -53,6 +56,20 @@ namespace {
 // `typmod_datum`.
 absl::StatusOr<std::string> NormalizePgNumeric(absl::string_view readable_value,
                                                int32_t typmod) {
+  if (absl::StrContains(readable_value, '\0')) {
+    std::string message =
+        absl::StrCat("invalid input syntax for type numeric: \"",
+                     absl::CEscape(readable_value), "\"");
+    ErrorData error_data = {};  // NOLINT(misc-include-cleaner)
+    error_data.message = message.data();
+    error_data.elevel =
+        PgErrorLevel::PG_ERROR;  // NOLINT(misc-include-cleaner)
+    error_data.sqlerrcode =
+        ERRCODE_INVALID_TEXT_REPRESENTATION;  // NOLINT(misc-include-cleaner)
+    return ::spangres::invalid_text_representation::
+        InvalidInputSyntaxForTypeWithDetails(
+            postgres_translator::PostgresEreportException(&error_data));
+  }
   // Create a numeric datum from `readable_value` by indirectly calling PG
   // function `numeric_in`
   // - readable_value: numeric as string
@@ -61,8 +78,7 @@ absl::StatusOr<std::string> NormalizePgNumeric(absl::string_view readable_value,
   GOOGLESQL_ASSIGN_OR_RETURN(
       Datum numeric_in_result,
       postgres_translator::CheckedOidFunctionCall3(
-          F_NUMERIC_IN,
-          CStringGetDatum(std::string(readable_value.data()).c_str()),
+          F_NUMERIC_IN, CStringGetDatum(std::string(readable_value).c_str()),
           ObjectIdGetDatum(InvalidOid), Int32GetDatum(typmod)));
 
   // Create a string datum from numeric datum by indirectly calling PG

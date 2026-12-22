@@ -57,6 +57,24 @@ namespace spanner {
 namespace emulator {
 namespace backend {
 
+namespace {
+
+void DumpKeyPart(const KeyColumn* key_column,
+                 ddl::KeyPartClause* key_part_clause) {
+  key_part_clause->set_key_name(key_column->column()->Name());
+  if (!key_column->is_descending() && key_column->is_nulls_last()) {
+    key_part_clause->set_order(ddl::KeyPartClause::ASC_NULLS_LAST);
+  } else if (key_column->is_descending() && !key_column->is_nulls_last()) {
+    key_part_clause->set_order(ddl::KeyPartClause::DESC_NULLS_FIRST);
+  } else {
+    key_part_clause->set_order(key_column->is_descending()
+                                   ? ddl::KeyPartClause::DESC
+                                   : ddl::KeyPartClause::ASC);
+  }
+}
+
+}  // namespace
+
 const char kManagedIndexNonFingerprintRegex[] = "(IDX_\\w+_)[0-9A-F]{16}";
 const int kFingerprintLength = 16;
 
@@ -291,17 +309,7 @@ void Schema::DumpIndex(const Index* index,
     }
   } else {
     for (const KeyColumn* key_column : index->key_columns()) {
-      ddl::KeyPartClause* key_part_clause = create_index.add_key();
-      key_part_clause->set_key_name(key_column->column()->Name());
-      if (!key_column->is_descending() && key_column->is_nulls_last()) {
-        key_part_clause->set_order(ddl::KeyPartClause::ASC_NULLS_LAST);
-      } else if (key_column->is_descending() && !key_column->is_nulls_last()) {
-        key_part_clause->set_order(ddl::KeyPartClause::DESC_NULLS_FIRST);
-      } else {
-        key_part_clause->set_order(key_column->is_descending()
-                                       ? ddl::KeyPartClause::DESC
-                                       : ddl::KeyPartClause::ASC);
-      }
+      DumpKeyPart(key_column, create_index.add_key());
     }
   }
   for (const Column* stored_column : index->stored_columns()) {

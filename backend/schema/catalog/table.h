@@ -170,7 +170,8 @@ class Table : public SchemaNode {
   // directly by a user request.
   bool is_public() const {
     return (owner_change_stream_ == nullptr && owner_index_ == nullptr &&
-            owner_queue_ == nullptr);
+            owner_queue_ == nullptr
+    );
   }
 
   std::optional<uint32_t> interleave_in_parent_postgresql_oid() const {

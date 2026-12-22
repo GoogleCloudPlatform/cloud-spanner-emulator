@@ -48,6 +48,7 @@
 #include "common/limits.h"
 #include "tests/common/schema_constructor.h"
 #include "tests/common/scoped_feature_flags_setter.h"
+#include "googlesql/base/status_macros.h"
 
 namespace google {
 namespace spanner {
@@ -61,7 +62,8 @@ class OtherTvf : public googlesql::TableValuedFunction {
   explicit OtherTvf(std::vector<std::string> function_name_path,
                     const googlesql::FunctionSignature& signature,
                     const googlesql::TVFRelation& result_schema)
-      : googlesql::TableValuedFunction(function_name_path, signature),
+      : googlesql::TableValuedFunction(function_name_path, /*group=*/"",
+                                       {signature}),
         result_schema_(result_schema) {}
   absl::Status Resolve(
       const googlesql::AnalyzerOptions* analyzer_options,
@@ -70,8 +72,9 @@ class OtherTvf : public googlesql::TableValuedFunction {
       googlesql::Catalog* catalog, googlesql::TypeFactory* type_factory,
       std::shared_ptr<googlesql::TVFSignature>* output_tvf_signature)
       const final {
-    output_tvf_signature->reset(
-        new googlesql::TVFSignature(actual_arguments, result_schema_));
+    GOOGLESQL_ASSIGN_OR_RETURN(
+        *output_tvf_signature,
+        googlesql::TVFSignature::Create(actual_arguments, result_schema_));
     return absl::OkStatus();
   }
 

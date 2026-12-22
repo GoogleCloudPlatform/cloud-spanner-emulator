@@ -57,6 +57,7 @@ message DDLStatement {
     DropVectorIndex drop_vector_index = 97;
     AlterVectorIndex alter_vector_index = 99;
 
+
     // Change Stream statements.
     CreateChangeStream create_change_stream = 56;
     AlterChangeStream alter_change_stream = 67;
@@ -976,6 +977,7 @@ message DropIndex {
   optional string index_name = 1;
   optional ExistenceModifier existence_modifier = 2;
 }
+
 
 message TokenColumnDefinition {
   // Required.

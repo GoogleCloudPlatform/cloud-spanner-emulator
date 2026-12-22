@@ -989,6 +989,7 @@ cc_test(
 
 cc_library(
     name = "partitioned_dml_validator",
+    srcs = ["partitioned_dml_validator.cc"],
     hdrs = ["partitioned_dml_validator.h"],
     deps = [
         "//common:errors",

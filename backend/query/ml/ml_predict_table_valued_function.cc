@@ -260,7 +260,8 @@ absl::Status MlPredictTableValuedFunctionEvaluator::Init() {
 MlPredictTableValuedFunction::MlPredictTableValuedFunction(bool safe)
     : googlesql::TableValuedFunction(
           FunctionName(safe),
-          googlesql::FunctionSignature(
+          /*group=*/"",
+          {googlesql::FunctionSignature(
               /*result_type=*/googlesql::FunctionArgumentType::AnyRelation(),
               /*arguments=*/
               {
@@ -273,7 +274,7 @@ MlPredictTableValuedFunction::MlPredictTableValuedFunction(bool safe)
                           googlesql::FunctionArgumentType::OPTIONAL),
                   },
               },
-              /*context_ptr=*/nullptr)),
+              /*context_ptr=*/nullptr)}),
       safe_(safe) {}
 
 absl::Status MlPredictTableValuedFunction::Resolve(
@@ -317,8 +318,10 @@ absl::Status MlPredictTableValuedFunction::Resolve(
   }
 
   GOOGLESQL_RET_CHECK_NE(output_tvf_signature, nullptr);
-  *output_tvf_signature = std::make_shared<googlesql::TVFSignature>(
-      actual_arguments, googlesql::TVFRelation(std::move(output_columns)));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      *output_tvf_signature,
+      googlesql::TVFSignature::Create(
+          actual_arguments, googlesql::TVFRelation(std::move(output_columns))));
 
   return absl::OkStatus();
 }

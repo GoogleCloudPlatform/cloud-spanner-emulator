@@ -32,6 +32,9 @@
 #ifndef CATALOG_JSONB_ARRAY_ELEMENTS_TABLE_VALUED_FUNCTION_H_
 #define CATALOG_JSONB_ARRAY_ELEMENTS_TABLE_VALUED_FUNCTION_H_
 
+#include <memory>
+#include <vector>
+
 #include "googlesql/public/evaluator_table_iterator.h"
 #include "googlesql/public/function_signature.h"
 #include "googlesql/public/table_valued_function.h"
@@ -49,12 +52,13 @@ class JsonbArrayElementsTableValuedFunction
   explicit JsonbArrayElementsTableValuedFunction()
       : googlesql::FixedOutputSchemaTVF(
             /*function_name_path=*/{"pg.jsonb_array_elements"},
-            googlesql::FunctionSignature(
-                googlesql::FunctionArgumentType::RelationWithSchema(
-                    googlesql::TVFRelation(
-                        {{"jsonb_array_elements", GetPgJsonbType()}}),
-                    /*extra_relation_input_columns_allowed=*/false),
-                {GetPgJsonbType()}, nullptr),
+            std::vector<googlesql::FunctionSignature>{
+                googlesql::FunctionSignature(
+                    googlesql::FunctionArgumentType::RelationWithSchema(
+                        googlesql::TVFRelation(
+                            {{"jsonb_array_elements", GetPgJsonbType()}}),
+                        /*extra_relation_input_columns_allowed=*/false),
+                    {GetPgJsonbType()}, nullptr)},
             /*result_schema=*/
             googlesql::TVFRelation(
                 {{"jsonb_array_elements", GetPgJsonbType()}})) {}

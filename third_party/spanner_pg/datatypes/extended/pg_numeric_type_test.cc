@@ -33,6 +33,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "google/spanner/v1/type.pb.h"
 #include "googlesql/public/language_options.h"
@@ -47,8 +48,12 @@
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
 #include "absl/status/status.h"
+#include "absl/strings/cord.h"
 #include "absl/strings/string_view.h"
+#include <optional>
+#include "third_party/spanner_pg/errors/errors.h"
 #include "third_party/spanner_pg/datatypes/extended/spanner_extended_type.h"
+#include "third_party/spanner_pg/errors/errors.pb.h"
 #include "third_party/spanner_pg/util/valid_memory_context_fixture.h"
 
 namespace {
@@ -171,6 +176,107 @@ TEST_F(PgNumericTypeTest, SpecialCaseValidation) {
               StatusIs(absl::StatusCode::kInvalidArgument));
   GOOGLESQL_EXPECT_OK(CreatePgNumericValue("00123456789."));
   GOOGLESQL_EXPECT_OK(CreatePgNumericValue(".00123456789"));
+}
+
+MATCHER_P(IsInvalidNumericSyntax, expected_message, "") {
+  if (!testing::ExplainMatchResult(
+          StatusIs(absl::StatusCode::kInvalidArgument, expected_message), arg,
+          result_listener)) {
+    return false;
+  }
+  std::optional<absl::Cord> payload =
+      arg.status().GetPayload(spangres::error::kPgErrorInfoTypeUrl);
+  if (!payload.has_value()) {
+    *result_listener << "missing PgErrorInfo payload";
+    return false;
+  }
+  spangres::error::PgErrorInfo pg_error_info;
+  if (!pg_error_info.ParseFromCord(*payload)) {
+    *result_listener << "failed to parse PgErrorInfo payload";
+    return false;
+  }
+  return testing::ExplainMatchResult(testing::Eq("22P02"),
+                                     pg_error_info.unpacked_sql_state(),
+                                     result_listener);
+}
+
+TEST_F(PgNumericTypeTest, RejectsEmbeddedNulAndEmptyStringView) {
+  EXPECT_THAT(
+      CreatePgNumericValue(absl::string_view("123\0abc", 7)),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"123\\000abc\""));
+  EXPECT_THAT(
+      CreatePgNumericValue(absl::string_view("123\0", 4)),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"123\\000\""));
+  EXPECT_THAT(
+      CreatePgNumericValue(absl::string_view("\0" "123", 4)),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"\\000123\""));
+  EXPECT_THAT(
+      CreatePgNumericValue(absl::string_view("\0", 1)),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"\\000\""));
+  EXPECT_THAT(
+      CreatePgNumericValue(absl::string_view()),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"\""));
+  EXPECT_THAT(
+      CreatePgNumericValue(absl::string_view("123", 0)),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"\""));
+
+  EXPECT_THAT(
+      postgres_translator::spangres::datatypes::
+          CreatePgNumericValueWithPrecisionAndScale(
+              absl::string_view("12.3\0abc", 8), 4, 2),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"12.3\\000abc\""));
+  EXPECT_THAT(
+      postgres_translator::spangres::datatypes::
+          CreatePgNumericValueWithPrecisionAndScale(
+              absl::string_view("\0", 1), 4, 2),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"\\000\""));
+  EXPECT_THAT(
+      postgres_translator::spangres::datatypes::
+          CreatePgNumericValueWithPrecisionAndScale(absl::string_view(), 4, 2),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"\""));
+  EXPECT_THAT(
+      postgres_translator::spangres::datatypes::
+          CreatePgNumericValueWithPrecisionAndScale(
+              absl::string_view("123", 0), 4, 2),
+      IsInvalidNumericSyntax(
+          "[ERROR] invalid input syntax for type numeric: \"\""));
+}
+
+TEST_F(PgNumericTypeTest, NormalizesLengthBoundedStringViewSlices) {
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value slice_numeric,
+                       CreatePgNumericValue(absl::string_view("123456", 3)));
+  EXPECT_EQ(slice_numeric.DebugString(), "123");
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value invalid_suffix_numeric,
+                       CreatePgNumericValue(absl::string_view("123abc", 3)));
+  EXPECT_EQ(invalid_suffix_numeric.DebugString(), "123");
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value nul_suffix_numeric,
+      CreatePgNumericValue(absl::string_view("123\0abc", 3)));
+  EXPECT_EQ(nul_suffix_numeric.DebugString(), "123");
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(googlesql::Value fixed_slice_numeric,
+                       postgres_translator::spangres::datatypes::
+                           CreatePgNumericValueWithPrecisionAndScale(
+                               absl::string_view("12.3456", 5), 4, 2));
+  EXPECT_EQ(fixed_slice_numeric.DebugString(), "12.34");
+
+  std::vector<char> unterminated = {'1', '2', '3'};
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(
+      googlesql::Value unterminated_numeric,
+      CreatePgNumericValue(
+          absl::string_view(unterminated.data(), unterminated.size())));
+  EXPECT_EQ(unterminated_numeric.DebugString(), "123");
 }
 
 TEST_F(PgNumericTypeTest, InfinityValidation) {

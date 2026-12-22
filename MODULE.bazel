@@ -101,7 +101,7 @@ bazel_dep(name = "gazelle", version = "0.47.0", repo_name = "bazel_gazelle")
 go_sdk = use_extension("@io_bazel_rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.download(
     name = "go_sdk",
-    version = "1.26.11",
+    version = "1.26.12",
 )
 use_repo(go_sdk, "go_sdk")
 

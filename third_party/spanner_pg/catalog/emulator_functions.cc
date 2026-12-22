@@ -4153,7 +4153,7 @@ absl::StatusOr<googlesql::JSONValueConstRef> GetJSONValueConstRef(
       googlesql::JSONValue::ParseJSONString(
           jsonb_cord.Flatten(),
           {.wide_number_mode =
-               googlesql::JSONParsingOptions::WideNumberMode::kExact}));
+               googlesql::JSONParsingOptions::WideNumberMode::kRound}));
   return json_storage.GetConstRef();
 }
 

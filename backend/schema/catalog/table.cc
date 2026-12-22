@@ -186,11 +186,17 @@ int64_t Table::GetTotalNonKeyColumnSizeBytes() const {
 }
 
 std::string OwningObjectName(const Table* table) {
-  return table->owner_index() ? table->owner_index()->Name() : table->Name();
+  if (table->owner_index() != nullptr) {
+    return table->owner_index()->Name();
+  }
+  return table->Name();
 }
 
 std::string OwningObjectType(const Table* table) {
-  return table->owner_index() ? "Index" : "Table";
+  if (table->owner_index() != nullptr) {
+    return "Index";
+  }
+  return "Table";
 }
 
 absl::Status Table::Validate(SchemaValidationContext* context) const {

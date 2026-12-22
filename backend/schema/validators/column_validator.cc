@@ -606,9 +606,10 @@ absl::Status KeyColumnValidator::Validate(const KeyColumn* key_column,
       }
     }
 
-    if (owner_index != nullptr) {
+    bool is_secondary_object = owner_index != nullptr;
+    if (is_secondary_object) {
       return error::CannotCreateIndexOnColumn(
-          key_column->column()->table()->owner_index()->Name(),
+          OwningObjectName(key_column->column()->table()),
           key_column->column()->Name(), type_name);
     }
     return error::InvalidPrimaryKeyColumnType(key_column->column_->FullName(),

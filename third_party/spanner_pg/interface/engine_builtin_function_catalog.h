@@ -70,6 +70,10 @@ class EngineBuiltinFunctionCatalog {
   virtual absl::Status GetProcedures(
       absl::flat_hash_set<const googlesql::Procedure*>* output) const = 0;
 
+  // Updates this catalog's state from another catalog of the same concrete
+  // engine type when re-initializing an existing singleton. Default is a no-op.
+  virtual void UpdateFrom(const EngineBuiltinFunctionCatalog& source) {}
+
   googlesql::TypeFactory* type_factory() { return &type_factory_; }
 
  private:

@@ -45,8 +45,8 @@ absl::StatusOr<backend::Key> KeyFromProtoInternal(
                            : table.primary_key().size());
   if (list_pb.values_size() > required_key_parts) {
     return error::WrongNumberOfKeyParts(
-        (table.owner_index() ? table.owner_index()->Name() : table.Name()),
-        required_key_parts, list_pb.values_size(), list_pb.ShortDebugString());
+        backend::OwningObjectName(&table), required_key_parts,
+        list_pb.values_size(), list_pb.ShortDebugString());
   }
 
   // Prefix keys are allowed only when part of key ranges. When prefix keys are
@@ -54,8 +54,8 @@ absl::StatusOr<backend::Key> KeyFromProtoInternal(
   // present.
   if (!allow_prefix_key && list_pb.values_size() < required_key_parts) {
     return error::WrongNumberOfKeyParts(
-        (table.owner_index() ? table.owner_index()->Name() : table.Name()),
-        required_key_parts, list_pb.values_size(), list_pb.ShortDebugString());
+        backend::OwningObjectName(&table), required_key_parts,
+        list_pb.values_size(), list_pb.ShortDebugString());
   }
 
   backend::Key key;
