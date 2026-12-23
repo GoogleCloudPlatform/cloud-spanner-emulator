@@ -29,6 +29,7 @@
 #include "googlesql/public/property_graph.h"
 #include "googlesql/public/types/type.h"
 #include "googlesql/public/types/type_factory.h"
+#include "absl/base/call_once.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
@@ -181,8 +182,32 @@ class Catalog : public googlesql::EnumerableCatalog {
   // The backend schema (which is the default schema in this catalog).
   const Schema* schema_ = nullptr;
 
+  // A table in the default schema. Wrapping a table analyzes the expression of
+  // every default and generated column, so it is only done on first use: most
+  // queries reference a handful of the tables in the schema.
+  struct LazyTable {
+    LazyTable(const Table* table, bool is_synonym, bool is_pg)
+        : table(table), is_synonym(is_synonym), is_pg(is_pg) {}
+
+    const Table* const table;
+    const bool is_synonym;
+    const bool is_pg;
+    mutable absl::once_flag once;
+    mutable std::unique_ptr<const QueryableTable> queryable_table;
+  };
+
+  // Returns the wrapped table (creating it if needed).
+  const QueryableTable* GetQueryableTable(const LazyTable& lazy_table) const;
+
+  // Populates types_ from the columns of tables_ if it has not been yet.
+  void PopulateTypes() const;
+
+  // Needed to wrap tables after construction.
+  googlesql::AnalyzerOptions analyzer_options_;
+  RowReader* reader_ = nullptr;
+
   // Tables available in the default schema.
-  CaseInsensitiveStringMap<std::unique_ptr<const QueryableTable>> tables_;
+  CaseInsensitiveStringMap<std::unique_ptr<const LazyTable>> tables_;
   CaseInsensitiveStringMap<std::unique_ptr<const QueryableView>> views_;
   CaseInsensitiveStringMap<std::unique_ptr<const QueryableModel>> models_;
 
@@ -190,8 +215,9 @@ class Catalog : public googlesql::EnumerableCatalog {
   CaseInsensitiveStringMap<std::unique_ptr<const QueryablePropertyGraph>>
       property_graphs_;
 
-  // Types available in the default schema.
-  CaseInsensitiveStringMap<const googlesql::Type*> types_;
+  // Types available in the default schema (populated only if accessed).
+  mutable absl::once_flag types_once_;
+  mutable CaseInsensitiveStringMap<const googlesql::Type*> types_;
 
   // Change Stream TVFs available in the default schema.
   CaseInsensitiveStringMap<
