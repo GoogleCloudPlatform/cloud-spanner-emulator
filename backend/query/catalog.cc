@@ -212,6 +212,8 @@ Catalog::Catalog(
     QueueQueryManager* queue_query_manager,
     QueueReceiveMetadata* queue_receive_metadata)
     : schema_(schema),
+      analyzer_options_(options),
+      reader_(reader),
       function_catalog_(function_catalog),
       type_factory_(type_factory),
       secure_context_(secure_context) {
@@ -273,8 +275,8 @@ Catalog::Catalog(
                                            type_factory));
       LOG_IF(ERROR, !status.ok()) << status.message();
     } else {
-      tables_[table->Name()] = std::make_unique<QueryableTable>(
-          table, reader, options, this, type_factory);
+      tables_[table->Name()] = std::make_unique<const LazyTable>(
+          table, /*is_synonym=*/false, /*is_pg=*/false);
     }
 
     std::string synonym_name = table->synonym();
@@ -287,17 +289,17 @@ Catalog::Catalog(
                                              /*is_synonym=*/true));
         LOG_IF(ERROR, !status.ok()) << status.message();
       } else {
-        tables_[synonym_name] = std::make_unique<QueryableTable>(
-            table, reader, options, this, type_factory, /*is_synonym=*/true);
+        tables_[synonym_name] = std::make_unique<const LazyTable>(
+            table, /*is_synonym=*/true, /*is_pg=*/false);
       }
     }
   }
 
   for (const auto* queue : schema->queues()) {
     if (queue->backing_table() != nullptr) {
-      tables_[queue->Name()] = std::make_unique<QueryableTable>(
-          queue->backing_table(), reader, options, this, type_factory,
-          /*is_synonym=*/false,
+      tables_[queue->Name()] = std::make_unique<const LazyTable>(
+          queue->backing_table(), /*is_synonym=*/false,
+          /*is_pg=*/
           schema->dialect() == database_api::DatabaseDialect::POSTGRESQL);
     }
   }
@@ -361,10 +363,10 @@ Catalog::Catalog(
         schema->FindChangeStream(change_stream_internal_lookup.value());
     auto partition_table = change_stream->change_stream_partition_table();
     auto data_table = change_stream->change_stream_data_table();
-    tables_[partition_table->Name()] = std::make_unique<QueryableTable>(
-        partition_table, reader, options, this, type_factory);
-    tables_[data_table->Name()] = std::make_unique<QueryableTable>(
-        data_table, reader, options, this, type_factory);
+    tables_[partition_table->Name()] = std::make_unique<const LazyTable>(
+        partition_table, /*is_synonym=*/false, /*is_pg=*/false);
+    tables_[data_table->Name()] = std::make_unique<const LazyTable>(
+        data_table, /*is_synonym=*/false, /*is_pg=*/false);
   }
   // Register a table valued function for each active change stream
   for (const auto* change_stream : schema->change_streams()) {
@@ -425,20 +427,35 @@ Catalog::Catalog(
     }
   }
 
-  // Read types.
-  for (const auto& tablepair : tables_) {
-    const QueryableTable* table = tablepair.second.get();
-    for (int i = 0; i < table->NumColumns(); ++i) {
-      std::string type_name = table->GetColumn(i)->GetType()->TypeName(
-          googlesql::PRODUCT_EXTERNAL, /*use_external_float32=*/true);
-      types_[type_name] = table->GetColumn(i)->GetType();
-    }
-  }
-
   if (absl::Status status = PopulateSystemProcedureMap(); !status.ok()) {
     // Not an error that requires us to exit the emulator.
     ABSL_LOG(ERROR) << "Failed to populate system procedure map: ";
   }
+}
+
+const QueryableTable* Catalog::GetQueryableTable(
+    const LazyTable& lazy_table) const {
+  // Analyzing column expressions looks up functions in this catalog, so mu_
+  // must not be held here.
+  absl::call_once(lazy_table.once, [this, &lazy_table] {
+    lazy_table.queryable_table = std::make_unique<const QueryableTable>(
+        lazy_table.table, reader_, analyzer_options_,
+        const_cast<Catalog*>(this), type_factory_, lazy_table.is_synonym,
+        lazy_table.is_pg);
+  });
+  return lazy_table.queryable_table.get();
+}
+
+void Catalog::PopulateTypes() const {
+  absl::call_once(types_once_, [this] {
+    for (const auto& [unused_name, lazy_table] : tables_) {
+      for (const Column* column : lazy_table->table->columns()) {
+        types_[column->GetType()->TypeName(googlesql::PRODUCT_EXTERNAL,
+                                           /*use_external_float32=*/true)] =
+            column->GetType();
+      }
+    }
+  });
 }
 
 absl::Status Catalog::PopulateSystemProcedureMap() {
@@ -496,7 +513,7 @@ absl::Status Catalog::GetTable(const std::string& name,
   }
 
   if (auto it = tables_.find(name); it != tables_.end()) {
-    *table = it->second.get();
+    *table = GetQueryableTable(*it->second);
     return absl::OkStatus();
   }
 
@@ -609,7 +626,7 @@ absl::Status Catalog::GetCatalogs(
 absl::Status Catalog::GetTables(
     absl::flat_hash_set<const googlesql::Table*>* output) const {
   for (auto iter = tables_.begin(); iter != tables_.end(); ++iter) {
-    output->insert(iter->second.get());
+    output->insert(GetQueryableTable(*iter->second));
   }
   for (auto iter = views_.begin(); iter != views_.end(); ++iter) {
     output->insert(iter->second.get());
@@ -619,6 +636,7 @@ absl::Status Catalog::GetTables(
 
 absl::Status Catalog::GetTypes(
     absl::flat_hash_set<const googlesql::Type*>* output) const {
+  PopulateTypes();
   for (const auto& [unused_name, type] : types_) {
     output->insert(type);
   }
@@ -629,6 +647,7 @@ absl::Status Catalog::GetType(const std::string& name,
                               const googlesql::Type** type,
                               const FindOptions& options) {
   *type = nullptr;
+  PopulateTypes();
   if (auto it = types_.find(name); it != types_.end()) {
     *type = it->second;
     return absl::OkStatus();
