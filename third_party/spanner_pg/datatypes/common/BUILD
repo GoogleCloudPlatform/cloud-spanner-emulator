@@ -57,6 +57,8 @@ cc_library(
     srcs = ["pg_numeric_parse.cc"],
     hdrs = ["pg_numeric_parse.h"],
     deps = [
+        "//third_party/spanner_pg/errors:error_catalog",
+        "//third_party/spanner_pg/interface:ereport",
         "//third_party/spanner_pg/postgres_includes",
         "//third_party/spanner_pg/shims:error_shim",
         "@com_google_absl//absl/status",

@@ -5171,7 +5171,6 @@ absl::Status QueueSendDisabled(absl::string_view queue_name) {
       absl::StatusCode::kInvalidArgument,
       absl::Substitute("Queue '$0' has disable_send set.", queue_name));
 }
-
 }  // namespace error
 }  // namespace emulator
 }  // namespace spanner

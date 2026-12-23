@@ -844,7 +844,6 @@ googlesql::LanguageOptions MakeGoogleSqlLanguageOptions() {
       googlesql::FEATURE_SAFE_FUNCTION_CALL,
       googlesql::FEATURE_JSON_TYPE,
       googlesql::FEATURE_JSON_ARRAY_FUNCTIONS,
-      googlesql::FEATURE_JSON_STRICT_NUMBER_PARSING,
       googlesql::FEATURE_WITH_EXPRESSION,
       googlesql::FEATURE_ENABLE_FLOAT_DISTANCE_FUNCTIONS,
       googlesql::FEATURE_DOT_PRODUCT,

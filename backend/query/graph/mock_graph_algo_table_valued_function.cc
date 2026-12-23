@@ -35,6 +35,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "backend/common/case.h"
+#include "googlesql/base/status_macros.h"
 
 namespace google::spanner::emulator::backend {
 namespace {
@@ -83,7 +84,8 @@ class MockGraphAlgoTableValuedFunctionEvaluator
 
 MockGraphAlgoTableValuedFunction::MockGraphAlgoTableValuedFunction(
     absl::string_view name, const googlesql::FunctionSignature& signature)
-    : googlesql::TableValuedFunction({std::string(name)}, signature) {}
+    : googlesql::TableValuedFunction({std::string(name)}, /*group=*/"",
+                                     {signature}) {}
 
 absl::Status MockGraphAlgoTableValuedFunction::Resolve(
     const googlesql::AnalyzerOptions* analyzer_options,
@@ -102,8 +104,10 @@ absl::Status MockGraphAlgoTableValuedFunction::Resolve(
     }
   }
 
-  *output_tvf_signature = std::make_shared<googlesql::TVFSignature>(
-      actual_arguments, googlesql::TVFRelation(std::move(output_columns)));
+  GOOGLESQL_ASSIGN_OR_RETURN(
+      *output_tvf_signature,
+      googlesql::TVFSignature::Create(
+          actual_arguments, googlesql::TVFRelation(std::move(output_columns))));
   return absl::OkStatus();
 }
 

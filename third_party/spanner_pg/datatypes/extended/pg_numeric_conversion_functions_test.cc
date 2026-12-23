@@ -41,6 +41,7 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "third_party/spanner_pg/datatypes/extended/conversion_finder.h"
@@ -88,6 +89,8 @@ static void TestConversion(
     absl::StatusOr<googlesql::Value> converted_value =
         conversion.evaluator().Eval(input);
     EXPECT_FALSE(converted_value.ok());
+    EXPECT_EQ(converted_value.status().code(),
+              absl::StatusCode::kInvalidArgument);
     EXPECT_EQ(converted_value.status().message(), error_msg);
   }
 }
@@ -150,6 +153,15 @@ TEST_P(PgNumericStringConversionTest, ConvertPgNumericToStringSuccess) {
 
 INSTANTIATE_TEST_SUITE_P(NumericString, PgNumericStringConversionTest,
                          testing::Values("NaN", "123456"));
+
+TEST(PgNumericStringConversionErrorTest,
+     RejectsStringWithEmbeddedNulToPgNumeric) {
+  TestConversion(
+      googlesql::types::StringType(), GetPgNumericType(),
+      googlesql::Value::String(std::string("123\0abc", 7)), std::nullopt,
+      /*is_error=*/true,
+      "[ERROR] invalid input syntax for type numeric: \"123\\000abc\"");
+}
 
 }  // namespace postgres_translator::spangres::datatypes
 

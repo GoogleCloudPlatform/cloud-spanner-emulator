@@ -56,6 +56,16 @@ namespace backend {
 
 namespace {
 
+absl::Status ValidateSecondaryDataTableInvariants(
+    const Table* table, const Table* expected_data_table) {
+  GOOGLESQL_RET_CHECK_EQ(table->indexes().size(), 0);
+  GOOGLESQL_RET_CHECK_EQ(table->children().size(), 0);
+  GOOGLESQL_RET_CHECK(!table->columns().empty());
+  GOOGLESQL_RET_CHECK(!table->primary_key().empty());
+  GOOGLESQL_RET_CHECK_EQ(expected_data_table, table);
+  return absl::OkStatus();
+}
+
 absl::Status CheckKeyPartCompatibility(const Table* interleaved_table,
                                        const KeyColumn* parent_key,
                                        const KeyColumn* child_key,
@@ -70,7 +80,8 @@ absl::Status CheckKeyPartCompatibility(const Table* interleaved_table,
     auto child_pk = interleaved_table->owner_index()
                         ? interleaved_table->owner_index()->key_columns()
                         : interleaved_table->primary_key();
-    if (interleaved_table->owner_index() == nullptr ||
+    bool allow_different_key_name = interleaved_table->owner_index() != nullptr;
+    if (!allow_different_key_name ||
         !EmulatorFeatureFlags::instance().flags().enable_interleave_in) {
       // For tables, Spanner requires the child key column name to match the
       // parent key column name.
@@ -128,8 +139,8 @@ absl::Status CheckKeyPartCompatibility(const Table* interleaved_table,
 
   // Parent and child key column nullability should match.
   if (child_key_col->is_nullable() != parent_key_col->is_nullable()) {
-    if (interleaved_table->owner_index() != nullptr &&
-        !child_key_col->is_nullable()) {
+    bool allow_not_null_override = interleaved_table->owner_index() != nullptr;
+    if (allow_not_null_override && !child_key_col->is_nullable()) {
       // In this case, the child key column is NOT NULL while the parent key
       // column is nullable. Spanner allows this for interleaved indexes.
       return absl::OkStatus();
@@ -382,7 +393,8 @@ absl::Status TableValidator::Validate(const Table* table,
     GOOGLESQL_RET_CHECK_EQ(index->indexed_table(), table);
   }
 
-  if (table->indexes_.size() > limits::kMaxIndexesPerTable) {
+  int total_indexes = table->indexes_.size();
+  if (total_indexes > limits::kMaxIndexesPerTable) {
     const Index* last_index = table->indexes_[limits::kMaxIndexesPerTable];
     return error::TooManyIndicesPerTable(last_index->Name(), table->Name(),
                                          limits::kMaxIndexesPerTable);
@@ -443,11 +455,8 @@ absl::Status TableValidator::Validate(const Table* table,
   }
 
   if (table->owner_index_) {
-    GOOGLESQL_RET_CHECK_EQ(table->indexes_.size(), 0);
-    GOOGLESQL_RET_CHECK_EQ(table->child_tables_.size(), 0);
-    GOOGLESQL_RET_CHECK(!table->columns_.empty());
-    GOOGLESQL_RET_CHECK(!table->primary_key_.empty());
-    GOOGLESQL_RET_CHECK_EQ(table->owner_index_->index_data_table(), table);
+    GOOGLESQL_RETURN_IF_ERROR(ValidateSecondaryDataTableInvariants(
+        table, table->owner_index_->index_data_table()));
   }
 
   // Validate generated columns.
@@ -573,7 +582,8 @@ absl::Status TableValidator::ValidateUpdate(const Table* table,
     // it has a default value. Index stored columns of the index data table
     // could be as non nullable as the source table is, but these checks
     // (nullable, generated, default value) do not apply.
-    if (!table->owner_index_ && !column->is_nullable() &&
+    bool is_secondary_data_table = table->owner_index_ != nullptr;
+    if (!is_secondary_data_table && !column->is_nullable() &&
         !column->is_generated() && !column->has_default_value()) {
       return error::AddingNotNullColumn(table->name_, column->Name());
     }

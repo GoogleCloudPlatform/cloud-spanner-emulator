@@ -42,6 +42,7 @@ namespace backend {
 // This class is thread-safe.
 class InMemoryStorage : public Storage {
  public:
+
   absl::Status Lookup(absl::Time timestamp, const TableID& table_id,
                       const Key& key, const std::vector<ColumnID>& column_ids,
                       std::vector<googlesql::Value>* values) const override

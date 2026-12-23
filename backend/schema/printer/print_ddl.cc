@@ -88,6 +88,16 @@ std::string PrintColumnNameList(absl::Span<const Column* const> columns) {
                        });
 }
 
+std::string PrintNullFilteredColumns(absl::Span<const Column* const> columns) {
+  if (columns.empty()) {
+    return "";
+  }
+  return absl::StrJoin(
+      columns, " AND ", [](std::string* out, const Column* column) {
+        absl::StrAppend(out, PrintName(column->Name()), " IS NOT NULL");
+      });
+}
+
 // Converts a column type and it's length (if applicable) to the corresponding
 // DDL type string.
 std::string TypeToString(const googlesql::Type* type,
@@ -256,14 +266,7 @@ std::string PrintKeyColumn(const KeyColumn* column) {
 }
 
 std::string PrintIndexFilter(const Index* index) {
-  if (index->null_filtered_columns().empty()) {
-    return "";
-  }
-  return absl::StrJoin(index->null_filtered_columns(), " AND ",
-                       [](std::string* out, const Column* column) {
-                         absl::StrAppend(out, PrintName(column->Name()),
-                                         " IS NOT NULL");
-                       });
+  return PrintNullFilteredColumns(index->null_filtered_columns());
 }
 
 std::string PrintIndex(const Index* index) {

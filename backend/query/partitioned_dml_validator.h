@@ -19,9 +19,6 @@
 
 #include "googlesql/resolved_ast/resolved_ast.h"
 #include "googlesql/resolved_ast/resolved_ast_visitor.h"
-#include "googlesql/resolved_ast/resolved_node_kind.pb.h"
-#include "absl/status/status.h"
-#include "common/errors.h"
 #include "absl/status/status.h"
 
 namespace google {
@@ -35,26 +32,11 @@ class PartitionedDMLValidator : public googlesql::ResolvedASTVisitor {
  public:
   PartitionedDMLValidator() = default;
 
-  absl::Status DefaultVisit(const googlesql::ResolvedNode* node) override {
-    if (node->node_kind() == googlesql::RESOLVED_INSERT_STMT) {
-      return error::NoInsertForPartitionedDML();
-    }
-    // For other kinds of DML statements, visit the full tree to collect
-    // the number of tables involved.
-    return googlesql::ResolvedASTVisitor::DefaultVisit(node);
-  }
+  absl::Status DefaultVisit(const googlesql::ResolvedNode* node) override;
 
  private:
   absl::Status VisitResolvedTableScan(
-      const googlesql::ResolvedTableScan* scan) final {
-    num_tables_++;
-    // Partitioned DML does not support more than 1 table.
-    if (num_tables_ > 1) {
-      return error::PartitionedDMLOnlySupportsSimpleQuery();
-    }
-    // Continue to visit the rest of the tree.
-    return googlesql::ResolvedASTVisitor::DefaultVisit(scan);
-  }
+      const googlesql::ResolvedTableScan* scan) final;
 
   // Number of tables referenced in the DML statement.
   int num_tables_ = 0;

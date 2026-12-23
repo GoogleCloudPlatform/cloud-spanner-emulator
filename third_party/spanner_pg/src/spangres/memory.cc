@@ -4,10 +4,18 @@
 #include <stdlib.h>
 
 #include <cstdint>
+#include <limits>
 
+#include "absl/flags/flag.h"
 #include "absl/log/log.h"
 #include "third_party/spanner_pg/interface/memory_reservation_manager.h"
 #include "third_party/spanner_pg/src/spangres/memory_cc.h"
+
+// TODO: Remove this flag once reserved reallocs have rolled out.
+ABSL_FLAG(bool, spangres_reserve_memory_on_realloc, true,
+          "If true, growing a PostgreSQL allocation with realloc reserves the "
+          "additional memory from Spanner first. If false, realloc is called "
+          "without a reservation.");
 
 // Thread-local pointer to Spanner's memory reservation structure so that we
 // don't have to thread it through PostgreSQL and back.
@@ -40,9 +48,14 @@ extern "C" void* reserved_realloc(void* block, size_t old_size,
                                   size_t new_size) {
   using postgres_translator::thread_memory_reservation;
 
-  int64_t size_diff = new_size - old_size;
-  if (size_diff > 0) {
-    if (thread_memory_reservation &&
+  if (!absl::GetFlag(FLAGS_spangres_reserve_memory_on_realloc)) {
+    return realloc(block, new_size);
+  }
+
+  if (new_size > old_size) {
+    const size_t size_diff = new_size - old_size;
+    if (size_diff <= static_cast<size_t>(std::numeric_limits<int64_t>::max()) &&
+        thread_memory_reservation &&
         thread_memory_reservation->TryAdditionalReserve(size_diff)) {
       return realloc(block, new_size);
     } else {

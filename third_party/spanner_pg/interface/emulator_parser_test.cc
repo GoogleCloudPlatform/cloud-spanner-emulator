@@ -44,8 +44,11 @@
 #include "backend/schema/catalog/proto_bundle.h"
 #include "backend/schema/catalog/schema.h"
 #include "backend/schema/graph/schema_graph.h"
+#include "third_party/spanner_pg/interface/emulator_builtin_function_catalog.h"
+#include "third_party/spanner_pg/interface/engine_builtin_function_catalog.h"
 #include "third_party/spanner_pg/interface/pg_arena.h"
 #include "third_party/spanner_pg/interface/spangres_translator_interface.h"
+#include "third_party/spanner_pg/interface/stub_builtin_function_catalog.h"
 #include "third_party/spanner_pg/shims/memory_context_pg_arena.h"
 #include "third_party/spanner_pg/test_catalog/emulator_catalog.h"
 
@@ -148,6 +151,32 @@ TEST_F(PGEmulatorParserTest, TranslateFunctionBody) {
           std::make_unique<FunctionCatalog>(
               type_factory_.get(), kCloudSpannerEmulatorFunctionCatalogName,
               schema_.get())));
+}
+
+TEST_F(PGEmulatorParserTest, UpdateFromUpdatesLatestSchema) {
+  auto updated_schema = std::make_unique<Schema>(
+      google::spanner::emulator::backend::SchemaGraph::CreateEmpty(),
+      google::spanner::emulator::backend::ProtoBundle::CreateEmpty(),
+      google::spanner::emulator::backend::database_api::DatabaseDialect::
+          POSTGRESQL,
+      "updated_db");
+
+  EmulatorBuiltinFunctionCatalog target(std::make_unique<FunctionCatalog>(
+      type_factory_.get(), kCloudSpannerEmulatorFunctionCatalogName,
+      schema_.get()));
+  EmulatorBuiltinFunctionCatalog source(std::make_unique<FunctionCatalog>(
+      type_factory_.get(), kCloudSpannerEmulatorFunctionCatalogName,
+      updated_schema.get()));
+
+  EXPECT_EQ(target.GetLatestSchema(), schema_.get());
+  EngineBuiltinFunctionCatalog& target_base = target;
+  target_base.UpdateFrom(source);
+  EXPECT_EQ(target.GetLatestSchema(), updated_schema.get());
+
+  // Updating from a non-emulator catalog implementation must be a safe no-op.
+  StubBuiltinFunctionCatalog stub_source(analyzer_options_.language());
+  target_base.UpdateFrom(stub_source);
+  EXPECT_EQ(target.GetLatestSchema(), updated_schema.get());
 }
 
 }  // namespace

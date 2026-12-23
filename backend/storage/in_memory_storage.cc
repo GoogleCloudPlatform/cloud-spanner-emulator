@@ -190,6 +190,8 @@ absl::Status InMemoryStorage::Write(
     absl::Time timestamp, const TableID& table_id, const Key& key,
     const std::vector<ColumnID>& column_ids,
     const std::vector<googlesql::Value>& values) {
+  const absl::Time gc_base = timestamp;
+
   absl::MutexLock lock(mu_);
 
   // Add the table if it does not exist.
@@ -200,14 +202,14 @@ absl::Status InMemoryStorage::Write(
   if (!Exists(row, timestamp)) {
     Cell& cell = row[kExistsColumn];
     cell[timestamp] = googlesql::values::Bool(true);
-    RemoveExpiredVersions(cell, timestamp);
+    RemoveExpiredVersions(cell, gc_base);
   }
 
   // Add the values for the given columns.
   for (int i = 0; i < column_ids.size(); ++i) {
     Cell& cell = row[column_ids[i]];
     cell[timestamp] = values[i];
-    RemoveExpiredVersions(cell, timestamp);
+    RemoveExpiredVersions(cell, gc_base);
   }
 
   return absl::OkStatus();
@@ -216,8 +218,6 @@ absl::Status InMemoryStorage::Write(
 absl::Status InMemoryStorage::Delete(absl::Time timestamp,
                                      const TableID& table_id,
                                      const KeyRange& key_range) {
-  absl::MutexLock lock(mu_);
-
   if (!key_range.IsClosedOpen()) {
     return error::Internal(
         absl::StrCat("InMemoryStorage::Delete should be called "
@@ -227,6 +227,10 @@ absl::Status InMemoryStorage::Delete(absl::Time timestamp,
   if (key_range.start_key() >= key_range.limit_key()) {
     return absl::OkStatus();
   }
+
+  const absl::Time gc_base = timestamp;
+
+  absl::MutexLock lock(mu_);
 
   // Lookup for given table.
   auto table_itr = tables_.find(table_id);
@@ -252,13 +256,13 @@ absl::Status InMemoryStorage::Delete(absl::Time timestamp,
       if (columns.first == kExistsColumn) {
         Cell& cell = itr->second[kExistsColumn];
         cell[timestamp] = googlesql::values::Bool(false);
-        RemoveExpiredVersions(cell, timestamp);
+        RemoveExpiredVersions(cell, gc_base);
       } else {
         // Column values are marked invalid googlesql::Value to avoid reading
         // the value of the cell before the delete.
         Cell& cell = itr->second[columns.first];
         cell[timestamp] = googlesql::Value();
-        RemoveExpiredVersions(cell, timestamp);
+        RemoveExpiredVersions(cell, gc_base);
       }
     }
   }

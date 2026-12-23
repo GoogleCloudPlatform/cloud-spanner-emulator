@@ -31,6 +31,11 @@
 
 #include "third_party/spanner_pg/shims/memory_reservation_holder.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -40,6 +45,9 @@
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 #include "googlesql/base/testing/status_matchers.h"
+#include "absl/flags/flag.h"
+#include "absl/flags/reflection.h"
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/types/optional.h"
 #include "third_party/spanner_pg/interface/memory_reservation_manager.h"
@@ -48,6 +56,7 @@
 #include "third_party/spanner_pg/shims/fake_bounded_memory_reservation_manager.h"
 #include "third_party/spanner_pg/shims/memory_context_manager.h"
 #include "third_party/spanner_pg/shims/stub_memory_reservation_manager.h"
+#include "third_party/spanner_pg/src/spangres/memory.h"
 #include "third_party/spanner_pg/src/spangres/memory_cc.h"
 
 namespace postgres_translator {
@@ -184,6 +193,109 @@ TEST_F(TrackedMemoryReservationTest, RejectedReallocReservation) {
 
   // Test cleanup to insure hermiticity.
   GOOGLESQL_ASSERT_OK(memory_context.Clear());
+}
+
+// Allocations larger than kBlockSize get their own block, which repalloc grows
+// in place with realloc. That growth must also be reserved (delta only),
+// shrinking keeps the reservation unchanged while updating oldblksize for
+// subsequent growth, and a denied growth leaves the original contents intact.
+TEST_F(TrackedMemoryReservationTest, ReallocOfLargeChunkReservesGrowth) {
+  auto res_manager = std::make_unique<FakeBoundedMemoryReservationManager>(
+      kAllocatorOverhead + kBlockSize * 4, /*reset_on_failure=*/true);
+  absl::StatusOr<MemoryReservationHolder> res_holder =
+      MemoryReservationHolder::Create(res_manager.get());
+  GOOGLESQL_ASSERT_OK(res_holder);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(ActiveMemoryContext memory_context,
+                       MemoryContextManager::Init("TestMemoryContext"));
+
+  constexpr size_t kInitialSize = kBlockSize + 1;
+  constexpr size_t kGrownSize = kBlockSize * 2;
+  constexpr size_t kAlignSlack = 16;
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(void* pointer, CheckedPgPalloc(kInitialSize));
+  const size_t reserved_after_palloc = res_manager->reserved_bytes();
+  EXPECT_GT(reserved_after_palloc, kAllocatorOverhead + kBlockSize);
+
+  // Growing within the budget reserves only the growth delta (~kBlockSize),
+  // not old_size again.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(pointer, CheckedPgRepalloc(pointer, kGrownSize));
+  const size_t reserved_after_grow = res_manager->reserved_bytes();
+  const size_t grow_delta = reserved_after_grow - reserved_after_palloc;
+  EXPECT_GE(grow_delta, kBlockSize - kAlignSlack);
+  EXPECT_LE(grow_delta, kBlockSize + kAlignSlack);
+
+  // Shrinking does not require or release additional reservation.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(pointer, CheckedPgRepalloc(pointer, kInitialSize));
+  EXPECT_EQ(res_manager->reserved_bytes(), reserved_after_grow);
+
+  // Re-growing after shrink charges the same delta again, exercising the
+  // updated oldblksize.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(pointer, CheckedPgRepalloc(pointer, kGrownSize));
+  EXPECT_EQ(res_manager->reserved_bytes() - reserved_after_grow, grow_delta);
+
+  // Growing past the budget fails, revokes the grant, and preserves the
+  // original buffer contents.
+  const std::vector<unsigned char> expected_pattern(kGrownSize, 0xAB);
+  std::memcpy(pointer, expected_pattern.data(), kGrownSize);
+  EXPECT_THAT(CheckedPgRepalloc(pointer, 10 * 1024 * 1024),
+              StatusIs(absl::StatusCode::kResourceExhausted));
+  EXPECT_EQ(res_manager->reserved_bytes(), 0);
+  EXPECT_EQ(std::memcmp(pointer, expected_pattern.data(), kGrownSize), 0);
+
+  // Test cleanup to insure hermiticity.
+  GOOGLESQL_ASSERT_OK(memory_context.Clear());
+}
+
+TEST_F(TrackedMemoryReservationTest,
+       ReallocOfLargeChunkSkipsReservationWhenFlagDisabled) {
+  // Needed for OSS exports where upstream gtest_main does not restore flags.
+  absl::FlagSaver flag_saver;
+  absl::SetFlag(&FLAGS_spangres_reserve_memory_on_realloc, false);
+
+  auto res_manager = std::make_unique<FakeBoundedMemoryReservationManager>(
+      kAllocatorOverhead + kBlockSize * 2, /*reset_on_failure=*/true);
+  absl::StatusOr<MemoryReservationHolder> res_holder =
+      MemoryReservationHolder::Create(res_manager.get());
+  GOOGLESQL_ASSERT_OK(res_holder);
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(ActiveMemoryContext memory_context,
+                       MemoryContextManager::Init("TestMemoryContext"));
+
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(void* pointer, CheckedPgPalloc(kBlockSize + 1));
+  const size_t reserved_after_palloc = res_manager->reserved_bytes();
+
+  // With the kill switch disabled, growing past the budget succeeds without
+  // charging res_manager.
+  GOOGLESQL_ASSERT_OK_AND_ASSIGN(pointer, CheckedPgRepalloc(pointer, 10 * 1024 * 1024));
+  EXPECT_NE(pointer, nullptr);
+  EXPECT_EQ(res_manager->reserved_bytes(), reserved_after_palloc);
+
+  // Test cleanup to insure hermiticity.
+  GOOGLESQL_ASSERT_OK(memory_context.Clear());
+}
+
+TEST_F(TrackedMemoryReservationTest,
+       ReservedReallocRejectsGrowthExceedingInt64Max) {
+  auto res_manager = std::make_unique<FakeBoundedMemoryReservationManager>(
+      1024, /*reset_on_failure=*/true);
+  absl::StatusOr<MemoryReservationHolder> res_holder =
+      MemoryReservationHolder::Create(res_manager.get());
+  GOOGLESQL_ASSERT_OK(res_holder);
+
+  constexpr size_t kOldSize = 64;
+  constexpr size_t kOverflowGrowth =
+      static_cast<size_t>(std::numeric_limits<int64_t>::max()) + 1;
+  void* block = reserved_alloc(kOldSize);
+  ASSERT_NE(block, nullptr);
+  ASSERT_EQ(res_manager->reserved_bytes(), kOldSize);
+
+  // A growth of INT64_MAX + 1 must be rejected before calling
+  // TryAdditionalReserve (avoiding both wrapping into the shrink branch and
+  // int64_t narrowing in reservation managers) without altering the existing
+  // reservation.
+  EXPECT_EQ(reserved_realloc(block, kOldSize, kOldSize + kOverflowGrowth),
+            nullptr);
+  EXPECT_EQ(res_manager->reserved_bytes(), kOldSize);
+  std::free(block);
 }
 
 // Test that the PostgreSQL parser correctly uses spanner memory reservations.

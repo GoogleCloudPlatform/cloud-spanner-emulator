@@ -314,6 +314,50 @@ class PostgreSQLToSpannerDDLTranslatorImpl
           parent_statement));
     }
 
+    template <typename PgStmtType, typename SDLType>
+    absl::Status ProcessLocalityGroup(
+        const PgStmtType& stmt, SDLType& out, const TranslationOptions& options,
+        absl::string_view statement_type = "CREATE INDEX") const {
+      if (stmt.locality_group_name != nullptr) {
+        if (!options.enable_locality_groups) {
+          return UnsupportedTranslationError(absl::Substitute(
+              "Locality groups are not supported in <$0> statement.",
+              statement_type));
+        }
+        google::spanner::emulator::backend::ddl::SetOption* set_option = out.add_set_options();
+        set_option->set_option_name("locality_group");
+        if (stmt.locality_group_name->is_null) {
+          set_option->set_null_value(true);
+        } else {
+          set_option->set_string_value(stmt.locality_group_name->value);
+        }
+      }
+      return absl::OkStatus();
+    }
+
+    template <typename PgStmtType, typename SDLType>
+    absl::Status ProcessColumnarPolicy(
+        const PgStmtType& stmt, SDLType& out, const TranslationOptions& options,
+        absl::string_view statement_type = "CREATE INDEX") const {
+      if (stmt.columnar_policy_name != nullptr) {
+        if (!options.enable_columnar_policy) {
+          return UnsupportedTranslationError(absl::Substitute(
+              "<$0 ... SET COLUMNAR POLICY> statement is not supported.",
+              statement_type));
+        }
+        google::spanner::emulator::backend::ddl::SetOption* const columnar_policy_option =
+            out.add_set_options();
+        columnar_policy_option->set_option_name("columnar_policy");
+        if (stmt.columnar_policy_name->is_null) {
+          columnar_policy_option->set_null_value(true);
+        } else {
+          columnar_policy_option->set_string_value(
+              stmt.columnar_policy_name->value);
+        }
+      }
+      return absl::OkStatus();
+    }
+
     absl::Status TranslateVectorIndexOptions(
         const IndexStmt& create_index_statement,
         google::spanner::emulator::backend::ddl::CreateVectorIndex& create_vector_index);
@@ -5246,50 +5290,6 @@ PostgreSQLToSpannerDDLTranslatorImpl::CreateIndexStatementTranslator::
             "statement.");
     }
   }
-}
-
-template <typename SDLType>
-absl::Status ProcessLocalityGroup(const IndexStmt& create_index_statement,
-                                  SDLType& create_index_out,
-                                  const TranslationOptions& options) {
-  if (create_index_statement.locality_group_name != nullptr) {
-    if (!options.enable_locality_groups) {
-      return UnsupportedTranslationError(
-          "Locality groups are not supported in <CREATE INDEX> statement.");
-    }
-    google::spanner::emulator::backend::ddl::SetOption* set_option = create_index_out.add_set_options();
-    set_option->set_option_name("locality_group");
-    if (create_index_statement.locality_group_name->is_null) {
-      set_option->set_null_value(true);
-    } else {
-      set_option->set_string_value(
-          create_index_statement.locality_group_name->value);
-    }
-  }
-
-  return absl::OkStatus();
-}
-
-template <typename SDLType>
-absl::Status ProcessColumnarPolicy(const IndexStmt& create_index_statement,
-                                   SDLType& create_index_out,
-                                   const TranslationOptions& options) {
-  if (create_index_statement.columnar_policy_name != nullptr) {
-    if (!options.enable_columnar_policy) {
-      return UnsupportedTranslationError(
-          "<CREATE INDEX ... SET COLUMNAR POLICY> statement is not supported.");
-    }
-    google::spanner::emulator::backend::ddl::SetOption* const columnar_policy_option =
-        create_index_out.add_set_options();
-    columnar_policy_option->set_option_name("columnar_policy");
-    if (create_index_statement.columnar_policy_name->is_null) {
-      columnar_policy_option->set_null_value(true);
-    } else {
-      columnar_policy_option->set_string_value(
-          create_index_statement.columnar_policy_name->value);
-    }
-  }
-  return absl::OkStatus();
 }
 
 namespace {

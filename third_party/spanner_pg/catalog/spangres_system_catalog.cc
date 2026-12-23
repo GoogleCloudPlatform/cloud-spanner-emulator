@@ -79,7 +79,6 @@
 #include "third_party/spanner_pg/datatypes/extended/pg_jsonb_type.h"
 #include "third_party/spanner_pg/datatypes/extended/pg_numeric_type.h"
 #include "third_party/spanner_pg/datatypes/extended/pg_oid_type.h"
-#include "third_party/spanner_pg/interface/emulator_builtin_function_catalog.h"
 #include "third_party/spanner_pg/postgres_includes/all.h"
 #include <map>
 #include <set>
@@ -139,15 +138,15 @@ absl::StatusOr<bool> SpangresSystemCatalog::TryInitializeEngineSystemCatalog(
   SpangresSystemCatalog** spangres_system_catalog =
       GetSpangresSystemCatalogPtr();
   if (*spangres_system_catalog != nullptr) {
-    // The singleton was already initialized.
-      EmulatorBuiltinFunctionCatalog* source_builtin_function_catalog =
-          static_cast<EmulatorBuiltinFunctionCatalog*>(
-              builtin_function_catalog.get());
-      EmulatorBuiltinFunctionCatalog* target_builtin_function_catalog =
-          static_cast<EmulatorBuiltinFunctionCatalog*>(
-              (*spangres_system_catalog)->builtin_function_catalog());
-      target_builtin_function_catalog->SetLatestSchema(
-          source_builtin_function_catalog->GetLatestSchema());
+    // The singleton was already initialized. Let concrete engine catalogs
+    // refresh any per-schema state (no-op for Spanner; updates the emulator's
+    // latest schema).
+    if (builtin_function_catalog != nullptr &&
+        (*spangres_system_catalog)->builtin_function_catalog() != nullptr) {
+      (*spangres_system_catalog)
+          ->builtin_function_catalog()
+          ->UpdateFrom(*builtin_function_catalog);
+    }
     return false;
   }
 

@@ -104,8 +104,15 @@ class EmulatorBuiltinFunctionCatalog : public EngineBuiltinFunctionCatalog {
     function_catalog_->SetLatestSchema(schema);
   }
 
-  const google::spanner::emulator::backend::Schema* GetLatestSchema() {
+  const google::spanner::emulator::backend::Schema* GetLatestSchema() const {
     return function_catalog_->GetLatestSchema();
+  }
+
+  void UpdateFrom(const EngineBuiltinFunctionCatalog& source) override {
+    if (const auto* emulator_source =
+            dynamic_cast<const EmulatorBuiltinFunctionCatalog*>(&source)) {
+      SetLatestSchema(emulator_source->GetLatestSchema());
+    }
   }
 
  private:

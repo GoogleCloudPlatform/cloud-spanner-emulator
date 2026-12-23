@@ -3,7 +3,10 @@
 
 #include <memory>
 
+#include "absl/flags/declare.h"
 #include "third_party/spanner_pg/interface/memory_reservation_manager.h"
+
+ABSL_DECLARE_FLAG(bool, spangres_reserve_memory_on_realloc);
 
 // This file forward-declares C++-specific symbols from `memory_shim.cc`
 
