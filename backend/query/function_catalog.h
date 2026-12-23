@@ -25,6 +25,7 @@
 #include "googlesql/public/table_valued_function.h"
 #include "googlesql/public/type.h"
 #include "googlesql/public/types/type_factory.h"
+#include "absl/base/call_once.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "backend/common/case.h"
@@ -69,6 +70,11 @@ class FunctionCatalog {
   const backend::Schema* GetLatestSchema() const { return latest_schema_; }
 
  private:
+  // Adds all functions if they have not been yet. Building the catalog is
+  // expensive and most catalogs are only created to carry the latest schema, so
+  // it is only done on the first lookup.
+  void Populate() const;
+
   void AddGoogleSQLBuiltInFunctions(googlesql::TypeFactory* type_factory);
   void AddPGLambdaFunctions();
   void AddSpannerFunctions();
@@ -110,6 +116,10 @@ class FunctionCatalog {
   // A pointer to the latest schema, since some functions need to access it
   // (e.g. sequence functions).
   const backend::Schema* latest_schema_;
+  // The type factory and dialect the functions are created with.
+  googlesql::TypeFactory* const type_factory_;
+  const ::google::spanner::admin::database::v1::DatabaseDialect dialect_;
+  mutable absl::once_flag populate_once_;
 };
 
 }  // namespace backend

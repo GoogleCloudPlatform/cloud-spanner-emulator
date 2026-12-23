@@ -248,6 +248,28 @@ TEST_F(CatalogTest, FunctionOptionsAreUpdatedForPGFunctions) {
   EXPECT_NE(function->GetAggregateFunctionEvaluatorFactory(), nullptr);
 }
 
+TEST(FunctionCatalogTest, FunctionsMatchTheDialectOfTheInitialSchema) {
+  googlesql::TypeFactory type_factory;
+  std::unique_ptr<const Schema> pg_schema = test::CreateSchemaWithOneTable(
+      &type_factory, DatabaseDialect::POSTGRESQL);
+  std::unique_ptr<const Schema> gsql_schema =
+      test::CreateSchemaWithOneTable(&type_factory);
+  FunctionCatalog function_catalog(
+      &type_factory,
+      /*catalog_name=*/kCloudSpannerEmulatorFunctionCatalogName,
+      /*latest_schema=*/pg_schema.get());
+
+  // The functions are only added on the first lookup below, which must not
+  // pick up the dialect of a schema that was set in the meantime.
+  function_catalog.SetLatestSchema(gsql_schema.get());
+
+  const googlesql::Function* function = nullptr;
+  function_catalog.GetFunction("tokenize_jsonb", &function);
+  EXPECT_NE(function, nullptr);
+  function_catalog.GetFunction("tokenize_json", &function);
+  EXPECT_EQ(function, nullptr);
+}
+
 TEST_F(CatalogTest,
        FindFunctionDoesNotFindNonSoundexAdditionalStringFunctions) {
   const googlesql::Function* function;

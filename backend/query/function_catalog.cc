@@ -575,19 +575,30 @@ std::unique_ptr<googlesql::Function> SecureContextFunction(
 FunctionCatalog::FunctionCatalog(googlesql::TypeFactory* type_factory,
                                  const std::string& catalog_name,
                                  const backend::Schema* schema)
-    : catalog_name_(catalog_name), latest_schema_(schema) {
-  // Add the subset of GoogleSQL built-in functions supported by Cloud Spanner.
-  AddGoogleSQLBuiltInFunctions(type_factory);
-  // Add Cloud Spanner specific functions.
-  AddSpannerFunctions();
-  AddGraphSafeToJsonSignatures();
-  // Add aliases for the functions.
-  AddFunctionAliases();
-  AddMlFunctions(type_factory);
-  AddSpannerPGFunctions();
-  AddPGLambdaFunctions();
-  AddSearchFunctions(type_factory);
-  AddMockGraphAlgoFunctions(table_valued_functions_);
+    : catalog_name_(catalog_name),
+      latest_schema_(schema),
+      type_factory_(type_factory),
+      dialect_(schema != nullptr
+                   ? schema->dialect()
+                   : database_api::DatabaseDialect::GOOGLE_STANDARD_SQL) {}
+
+void FunctionCatalog::Populate() const {
+  absl::call_once(populate_once_, [this] {
+    FunctionCatalog* self = const_cast<FunctionCatalog*>(this);
+    // Add the subset of GoogleSQL built-in functions supported by Cloud
+    // Spanner.
+    self->AddGoogleSQLBuiltInFunctions(type_factory_);
+    // Add Cloud Spanner specific functions.
+    self->AddSpannerFunctions();
+    self->AddGraphSafeToJsonSignatures();
+    // Add aliases for the functions.
+    self->AddFunctionAliases();
+    self->AddMlFunctions(type_factory_);
+    self->AddSpannerPGFunctions();
+    self->AddPGLambdaFunctions();
+    self->AddSearchFunctions(type_factory_);
+    AddMockGraphAlgoFunctions(self->table_valued_functions_);
+  });
 }
 
 void FunctionCatalog::AddGoogleSQLBuiltInFunctions(
@@ -689,13 +700,8 @@ void FunctionCatalog::AddMlFunctions(googlesql::TypeFactory* type_factory) {
 }
 
 void FunctionCatalog::AddSearchFunctions(googlesql::TypeFactory* type_factory) {
-  auto dialect = database_api::DatabaseDialect::GOOGLE_STANDARD_SQL;
-  if (latest_schema_ != nullptr) {
-    dialect = latest_schema_->dialect();
-  }
-
   auto search_functions =
-      query::search::GetSearchFunctions(type_factory, catalog_name_, dialect);
+      query::search::GetSearchFunctions(type_factory, catalog_name_, dialect_);
 
   for (auto& [name, function] : search_functions) {
     functions_.emplace(name, std::move(function));
@@ -743,6 +749,7 @@ void FunctionCatalog::AddSpannerPGFunctions() {
 
 void FunctionCatalog::GetFunction(const std::string& name,
                                   const googlesql::Function** output) const {
+  Populate();
   auto function_iter = functions_.find(name);
   *output =
       function_iter == functions_.end() ? nullptr : function_iter->second.get();
@@ -750,6 +757,7 @@ void FunctionCatalog::GetFunction(const std::string& name,
 
 void FunctionCatalog::GetFunctions(
     absl::flat_hash_set<const googlesql::Function*>* output) const {
+  Populate();
   for (const auto& [name, function] : functions_) {
     output->insert(function.get());
   }
@@ -758,6 +766,7 @@ void FunctionCatalog::GetFunctions(
 void FunctionCatalog::GetTableValuedFunction(
     const std::string& name,
     const googlesql::TableValuedFunction** output) const {
+  Populate();
   auto i = table_valued_functions_.find(name);
   *output = i == table_valued_functions_.end() ? nullptr : i->second.get();
 }
